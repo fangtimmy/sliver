@@ -42,7 +42,9 @@ jobs:
   e2e:
     name: End-to-end test suites
     needs: tag-check
-    if: needs.tag-check.outputs.tag != ''
+    # Upstream-only: forks publish through release.yml instead (this job needs
+    # BishopFox's signing key and release environment).
+    if: github.repository_owner == 'BishopFox' && needs.tag-check.outputs.tag != ''
     uses: ./.github/workflows/comprehensive-e2e.yml
 
   release:
@@ -50,7 +52,7 @@ jobs:
     needs:
       - tag-check
       - e2e
-    if: needs.tag-check.outputs.tag != '' && needs.e2e.result == 'success'
+    if: github.repository_owner == 'BishopFox' && needs.tag-check.outputs.tag != '' && needs.e2e.result == 'success'
     runs-on: ubuntu-latest
     environment: release
     timeout-minutes: 45

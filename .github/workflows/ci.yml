@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.27.3"
+
+jobs:
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check Out Code
+        uses: actions/checkout@v7
+
+      - name: Go ${{ env.GO_VERSION }}
+        uses: actions/setup-go@v7
+        with:
+          go-version: "${{ env.GO_VERSION }}"
+          cache: true
+
+      - name: gofmt
+        run: |
+          out="$(gofmt -l client/agenttools client/mcp client/assets server/builder server/cli server/rpc/aitools)"
+          if [ -n "$out" ]; then
+            echo "These files need gofmt:"
+            echo "$out"
+            exit 1
+          fi
+
+      - name: go vet
+        run: |
+          go vet ./client/agenttools/ ./client/mcp/ ./client/assets/
+          go vet -tags 'server sliver_lint go_sqlite' ./server/builder/ ./server/cli/ ./server/rpc/aitools/
+
+      - name: Unit tests (client, agenttools, MCP surface)
+        run: go test -count=1 ./client/...
+
+      - name: Unit tests (server, lint assets)
+        # sliver_lint replaces the downloaded toolchains with an empty FS, so the
+        # generator tests cannot run here; the agent/builder tests do.
+        run: |
+          go test -count=1 -vet=off -tags 'server sliver_lint go_sqlite' ./server/builder/
+          go test -count=1 -vet=off -tags 'server sliver_lint go_sqlite' ./server/rpc/ -run 'TestAI'
+
+  build:
+    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: darwin, goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+    steps:
+      - name: Check Out Code
+        uses: actions/checkout@v7
+
+      - name: Go ${{ env.GO_VERSION }}
+        uses: actions/setup-go@v7
+        with:
+          go-version: "${{ env.GO_VERSION }}"
+          cache: true
+
+      - name: Build client
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: go build -mod=vendor -trimpath -tags 'go_sqlite,client' -o /tmp/sliver-client ./client
+
+      - name: Build server (lint assets)
+        if: matrix.goos == 'linux'
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: go build -mod=vendor -trimpath -tags 'server sliver_lint go_sqlite' -o /tmp/sliver-server ./server

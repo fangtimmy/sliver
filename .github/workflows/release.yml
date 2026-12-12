@@ -1,0 +1,228 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish, e.g. v1.7.0-fork.1 (defaults to the pushed tag)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: "1.27.3"
+
+jobs:
+  meta:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      commit: ${{ steps.resolve.outputs.commit }}
+    steps:
+      - name: Check Out Code
+        uses: actions/checkout@v7
+
+      - name: Resolve version
+        id: resolve
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION:-}"
+          [ -n "$version" ] || version="$REF_NAME"
+          case "$version" in
+            v*) ;;
+            *) version="v$version" ;;
+          esac
+          if ! printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "Invalid release version: $version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Releasing $version from $(git rev-parse --short HEAD)"
+
+  clients:
+    name: Client (${{ matrix.name }})
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: darwin, goarch: arm64, name: macos-arm64 }
+          - { goos: darwin, goarch: amd64, name: macos-amd64 }
+          - { goos: linux, goarch: amd64, name: linux-amd64 }
+          - { goos: linux, goarch: arm64, name: linux-arm64 }
+          - { goos: linux, goarch: "386", name: linux-386 }
+          - { goos: windows, goarch: amd64, name: windows-amd64 }
+          - { goos: windows, goarch: arm64, name: windows-arm64 }
+          - { goos: freebsd, goarch: amd64, name: freebsd-amd64 }
+    steps:
+      - name: Check Out Code
+        uses: actions/checkout@v7
+
+      - name: Go ${{ env.GO_VERSION }}
+        uses: actions/setup-go@v7
+        with:
+          go-version: "${{ env.GO_VERSION }}"
+          cache: true
+
+      - name: Link flags
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+          SIGNING_PUBKEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          P=github.com/bishopfox/sliver
+          # Self-update verifies releases with this key. Override it with the
+          # MINISIGN_PUBLIC_KEY secret once the fork signs its own artifacts.
+          PUBKEY="${SIGNING_PUBKEY:-RWTZPg959v3b7tLG7VzKHRB1/QT+d3c71Uzetfa44qAoX5rH7mGoQTTR}"
+          GOLDFLAGS="-s -w -X $P/client/version.Version=$VERSION -X $P/client/version.GitCommit=$COMMIT -X $P/server/version.Version=$VERSION -X $P/server/version.GitCommit=$COMMIT -X $P/client/version.GithubReleasesURL=https://api.github.com/repos/${{ github.repository }}/releases -X $P/client/command/update.SliverPublicKey=$PUBKEY -X $P/client/assets.DefaultArmoryPublicKey=RWSBpxpRWDrD7Fe+VvRE3c2VEDC2NK80rlNCj+BX0gz44Xw07r6KQD9L -X $P/client/assets.DefaultArmoryRepoURL=https://api.github.com/repos/sliverarmory/armory/releases"
+          echo "GOLDFLAGS=$GOLDFLAGS" >> "$GITHUB_ENV"
+
+      - name: Build client
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+          EXT: ${{ matrix.goos == 'windows' && '.exe' || '' }}
+        run: |
+          mkdir -p out
+          go build -mod=vendor -trimpath -tags 'go_sqlite,client' -ldflags "$GOLDFLAGS" \
+            -o "out/sliver-client_${{ matrix.name }}${EXT}" ./client
+          ls -l out/
+
+      - name: Upload client
+        uses: actions/upload-artifact@v4
+        with:
+          name: sliver-client-${{ matrix.name }}
+          path: out/sliver-client_${{ matrix.name }}*
+          if-no-files-found: error
+
+  servers:
+    name: Servers
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check Out Code
+        uses: actions/checkout@v7
+
+      - name: Go ${{ env.GO_VERSION }}
+        uses: actions/setup-go@v7
+        with:
+          go-version: "${{ env.GO_VERSION }}"
+          cache: true
+
+      - name: Link flags
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+          SIGNING_PUBKEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          P=github.com/bishopfox/sliver
+          # Self-update verifies releases with this key. Override it with the
+          # MINISIGN_PUBLIC_KEY secret once the fork signs its own artifacts.
+          PUBKEY="${SIGNING_PUBKEY:-RWTZPg959v3b7tLG7VzKHRB1/QT+d3c71Uzetfa44qAoX5rH7mGoQTTR}"
+          GOLDFLAGS="-s -w -X $P/client/version.Version=$VERSION -X $P/client/version.GitCommit=$COMMIT -X $P/server/version.Version=$VERSION -X $P/server/version.GitCommit=$COMMIT -X $P/client/version.GithubReleasesURL=https://api.github.com/repos/${{ github.repository }}/releases -X $P/client/command/update.SliverPublicKey=$PUBKEY -X $P/client/assets.DefaultArmoryPublicKey=RWSBpxpRWDrD7Fe+VvRE3c2VEDC2NK80rlNCj+BX0gz44Xw07r6KQD9L -X $P/client/assets.DefaultArmoryRepoURL=https://api.github.com/repos/sliverarmory/armory/releases"
+          echo "GOLDFLAGS=$GOLDFLAGS" >> "$GITHUB_ENV"
+
+      - name: Download toolchain assets
+        run: go run -mod=vendor ./util/cmd/assets
+
+      - name: Build servers
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          build() {
+            echo "::group::server $1/$2"
+            GOOS="$1" GOARCH="$2" CGO_ENABLED=0 \
+              go build -mod=vendor -trimpath -tags 'go_sqlite,server' -ldflags "$GOLDFLAGS" \
+              -o "out/sliver-server_$3$4" ./server
+            echo "::endgroup::"
+          }
+          build linux   amd64 linux-amd64   ""
+          build linux   arm64 linux-arm64   ""
+          build darwin  amd64 darwin-amd64  ""
+          build darwin  arm64 darwin-arm64  ""
+          build windows amd64 windows-amd64 ".exe"
+          build windows arm64 windows-arm64 ".exe"
+          ls -l out/
+
+      - name: Upload servers
+        uses: actions/upload-artifact@v4
+        with:
+          name: sliver-servers
+          path: out/sliver-server_*
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: [meta, clients, servers]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          ls -l artifacts
+          cd artifacts
+          sha256sum sliver-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Sign artifacts (optional)
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MINISIGN_KEY:-}" ]; then
+            echo "No MINISIGN_KEY secret set, publishing unsigned artifacts."
+            exit 0
+          fi
+          sudo apt-get update --fix-missing && sudo apt-get -y install minisign
+          printf '%s' "$MINISIGN_KEY" | base64 -d > minisign.key
+          chmod 600 minisign.key
+          for file in artifacts/sliver-*; do
+            minisign -S -s minisign.key -m "$file" -x "$file.minisig" -W
+          done
+          rm -f minisign.key
+
+      - name: Create and upload release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.meta.outputs.version }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists, updating assets."
+          elif [ "$EVENT" = "workflow_dispatch" ]; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "Sliver $TAG" --generate-notes
+          else
+            gh release create "$TAG" --title "Sliver $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" artifacts/* --clobber
+          gh release view "$TAG" --json url,assets --jq '.url, (.assets[].name)'

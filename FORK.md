@@ -93,3 +93,48 @@ sliver-server builder --config ~/.sliver-client/configs/operator.cfg -n my-build
 
 Leave the process running; it now survives idle network drops and teamserver
 restarts without a watchdog.
+
+## CI and releases
+
+Two workflows are fork-specific; the rest come from upstream.
+
+| Workflow | Trigger | What it does |
+| --- | --- | --- |
+| `ci.yml` | push to `master`, PRs, manual | `gofmt` on touched packages, `go vet`, `go test ./client/...` (includes the MCP surface test), server `builder` + AI tests, cross-builds the client for linux/darwin/windows |
+| `release.yml` | tag `v*`, manual dispatch | publishes clients (8 platforms) and servers (6 platforms) as a GitHub Release with `SHA256SUMS` |
+
+`autorelease.yml` is guarded with `github.repository_owner == 'BishopFox'` so
+upstream's pipeline (which needs their signing key and release environment)
+never runs in a fork.
+
+### Publishing
+
+```bash
+# from a tag
+git tag v1.7.0-fork.1 && git push fork v1.7.0-fork.1
+
+# or without tagging
+gh workflow run release.yml -f version=v1.7.0-fork.2
+```
+
+The published binaries are stamped with the version and commit
+(`-X .../version.Version`), so `sliver-client version` reports the release
+they came from.
+
+The client release job needs no toolchains; the server job downloads the Go,
+zig and garble assets first (`go run ./util/cmd/assets`), which is why it takes
+longer than the client matrix.
+
+### Self-update
+
+`GithubReleasesURL` points at this fork's releases, so `sliver-client update`
+never silently replaces the binary with an upstream build that lacks these
+changes. The signature check still uses the built-in upstream minisign key, so
+self-update fails until the fork signs its own artifacts:
+
+1. `minisign -G` to create a key pair.
+2. Add the base64 private key as the `MINISIGN_KEY` secret.
+3. Add the public key as the `MINISIGN_PUBLIC_KEY` secret.
+
+Without those secrets the release is unsigned and you upgrade by downloading
+from the Releases page.
