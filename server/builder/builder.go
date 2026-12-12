@@ -22,10 +22,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	consts "github.com/bishopfox/sliver/client/constants"
 	"github.com/bishopfox/sliver/protobuf/clientpb"
@@ -49,74 +52,299 @@ type Config struct {
 	Formats []clientpb.OutputFormat
 }
 
+const (
+	// Liveness probes double as NAT keepalive: they push real frames over the
+	// gRPC connection so idle TCP mappings are not silently dropped, and they
+	// detect half-open connections that gRPC itself will not notice.
+	defaultLivenessInterval = 60 * time.Second
+	defaultLivenessTimeout  = 15 * time.Second
+
+	minReconnectBackoff = 1 * time.Second
+	maxReconnectBackoff = 30 * time.Second
+)
+
+// ConnectFunc dials the teamserver and returns a fresh RPC client/connection.
+// It is used to re-establish the multiplayer connection after a disconnect.
+// A nil ConnectFunc means the existing connection is reused (grpc-go will
+// reconnect the underlying transport on its own).
+type ConnectFunc func() (rpcpb.SliverRPCClient, *grpc.ClientConn, error)
+
 type Builder struct {
 	externalBuilder *clientpb.Builder
 	mutex           *sync.Mutex
-	rpc             rpcpb.SliverRPCClient
-	ln              *grpc.ClientConn
+	connect         ConnectFunc
+
+	connMu sync.RWMutex
+	rpc    rpcpb.SliverRPCClient
+	ln     *grpc.ClientConn
+
+	stopOnce sync.Once
+	stopCh   chan struct{}
+	done     chan struct{}
+	started  atomic.Bool
 }
 
 func NewBuilder(config *clientpb.Builder, m *sync.Mutex, rpc rpcpb.SliverRPCClient, ln *grpc.ClientConn) *Builder {
+	return NewBuilderWithConnect(config, m, rpc, ln, nil)
+}
+
+// NewBuilderWithConnect creates a builder that can re-dial the teamserver when
+// the event stream is lost. connect may be nil, in which case reconnects reuse
+// the existing gRPC connection.
+func NewBuilderWithConnect(config *clientpb.Builder, m *sync.Mutex, rpc rpcpb.SliverRPCClient, ln *grpc.ClientConn, connect ConnectFunc) *Builder {
 	return &Builder{
 		externalBuilder: config,
 		mutex:           m,
+		connect:         connect,
 		rpc:             rpc,
 		ln:              ln,
+		stopCh:          make(chan struct{}),
+		done:            make(chan struct{}),
 	}
 }
 
-// StartBuilder - main entry point for the builder
+// Start - main entry point for the builder. Blocks until the builder is
+// stopped; the event stream is re-established automatically if it drops.
 func (b *Builder) Start() {
-	builderLog.Infof("Attempting to register builder: %s", b.externalBuilder.Name)
-	events, err := b.buildEvents()
-	if err != nil {
-		os.Exit(1)
+	if b.started.Swap(true) {
+		builderLog.Warnf("Builder %s already started", b.externalBuilder.Name)
+		return
 	}
+	builderLog.Infof("Attempting to register builder: %s", b.externalBuilder.Name)
+	events := make(chan *clientpb.Event, 8)
+	go b.eventLoop(events)
 
 	for event := range events {
 		go b.handleBuildEvent(event)
 	}
+	builderLog.Infof("Builder %s event loop exited", b.externalBuilder.Name)
 }
 
+// Stop closes the multiplayer connection and waits for the event loop to exit.
 func (b *Builder) Stop() {
 	builderLog.Infof("Stopping builder %s", b.externalBuilder.Name)
-	b.mutex.Lock()
-	defer b.mutex.Unlock()
-	b.ln.Close()
-	builderLog.Infof("Builder %s stopped", b.externalBuilder.Name)
+	b.stopOnce.Do(func() {
+		close(b.stopCh)
+	})
+
+	// Closing the connection unblocks a pending Recv() immediately instead of
+	// waiting for TCP keepalive to notice the connection is gone.
+	b.closeConn()
+
+	if !b.started.Load() {
+		return
+	}
+	select {
+	case <-b.done:
+	case <-time.After(5 * time.Second):
+		builderLog.Warnf("Timed out waiting for builder %s to stop", b.externalBuilder.Name)
+	}
 }
 
-func (b *Builder) buildEvents() (<-chan *clientpb.Event, error) {
-	eventStream, err := b.rpc.BuilderRegister(context.Background(), b.externalBuilder)
-	if err != nil {
-		builderLog.Errorf("failed to register builder: %s", err)
-		return nil, err
+func (b *Builder) stopped() bool {
+	select {
+	case <-b.stopCh:
+		return true
+	default:
+		return false
 	}
-	events := make(chan *clientpb.Event)
-	go func() {
-		for {
-			event, err := eventStream.Recv()
-			if err == io.EOF || event == nil {
-				builderLog.Errorf("builder event stream closed")
-				// return instead of exit because EOF can happen when we call `Builder.Stop()`
-				// during a reload from SIGHUP
-				return
-			}
+}
 
-			// Trigger event based on type
-			switch event.EventType {
-			case consts.ExternalBuildEvent:
-				events <- event
-			default:
-				builderLog.Debugf("Ignore event (%s)", event.EventType)
-			}
+func (b *Builder) currentRPC() rpcpb.SliverRPCClient {
+	b.connMu.RLock()
+	defer b.connMu.RUnlock()
+	return b.rpc
+}
+
+func (b *Builder) setConn(rpc rpcpb.SliverRPCClient, ln *grpc.ClientConn) {
+	b.connMu.Lock()
+	b.rpc = rpc
+	b.ln = ln
+	b.connMu.Unlock()
+}
+
+func (b *Builder) closeConn() {
+	b.connMu.Lock()
+	ln := b.ln
+	b.connMu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+	}
+}
+
+// eventLoop keeps the build event stream alive. Whenever the stream is lost
+// (idle NAT timeout, network change, teamserver restart, ...) it re-dials and
+// re-registers, with jittered exponential backoff.
+func (b *Builder) eventLoop(events chan<- *clientpb.Event) {
+	defer close(b.done)
+	defer close(events)
+
+	backoff := minReconnectBackoff
+	attempt := 0
+	for {
+		if b.stopped() {
+			return
 		}
-	}()
-	return events, nil
+
+		if attempt > 0 && !b.sleep(backoff) {
+			return
+		}
+		attempt++
+
+		// The connection created at startup is reused for the first attempt;
+		// every later attempt gets a fresh one so a dead transport (or a stale
+		// WireGuard wrapper) is not reused.
+		if attempt > 1 && !b.redial() {
+			backoff = nextBackoff(backoff)
+			continue
+		}
+
+		rpc := b.currentRPC()
+		if rpc == nil {
+			backoff = nextBackoff(backoff)
+			continue
+		}
+
+		stream, err := rpc.BuilderRegister(context.Background(), b.externalBuilder)
+		if err != nil {
+			builderLog.Errorf("failed to register builder: %s", err)
+			backoff = nextBackoff(backoff)
+			continue
+		}
+
+		builderLog.Infof("Builder %s registered, listening for build events", b.externalBuilder.Name)
+		backoff = minReconnectBackoff
+
+		if !b.recvEvents(stream, events) {
+			return
+		}
+		builderLog.Warnf("Builder event stream lost, reconnecting ...")
+	}
+}
+
+// redial replaces the current connection with a new one. Builders created
+// without a ConnectFunc keep using the existing gRPC connection, which grpc-go
+// re-establishes on its own.
+func (b *Builder) redial() bool {
+	readRPC := b.currentRPC()
+	b.connMu.RLock()
+	connect := b.connect
+	b.connMu.RUnlock()
+
+	if connect == nil {
+		return readRPC != nil
+	}
+
+	newRPC, newLn, err := connect()
+	if err != nil {
+		builderLog.Errorf("failed to reconnect to server: %s", err)
+		return false
+	}
+
+	oldLn := b.ln
+	b.setConn(newRPC, newLn)
+	if oldLn != nil {
+		_ = oldLn.Close()
+	}
+	builderLog.Infof("Reconnected to server as builder %s", b.externalBuilder.Name)
+	return true
+}
+
+func (b *Builder) sleep(d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-b.stopCh:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func nextBackoff(current time.Duration) time.Duration {
+	next := current * 2
+	if next > maxReconnectBackoff {
+		next = maxReconnectBackoff
+	}
+	// +/- 20% jitter so a fleet of builders does not reconnect in lockstep.
+	jitter := time.Duration(rand.Int63n(int64(next)/5+1)) - next/10
+	return next + jitter
+}
+
+// recvEvents forwards external build events until the stream fails. Returns
+// false when the builder is stopping, true when a reconnect is warranted.
+func (b *Builder) recvEvents(stream rpcpb.SliverRPC_BuilderRegisterClient, events chan<- *clientpb.Event) bool {
+	probeDone := make(chan struct{})
+	go b.livenessProbe(probeDone)
+	defer close(probeDone)
+
+	for {
+		event, err := stream.Recv()
+		if b.stopped() {
+			return false
+		}
+		if err != nil || event == nil {
+			if err != nil && err != io.EOF {
+				builderLog.Errorf("builder event stream closed: %s", err)
+			} else {
+				builderLog.Errorf("builder event stream closed")
+			}
+			return true
+		}
+
+		if event.EventType != consts.ExternalBuildEvent {
+			builderLog.Debugf("Ignore event (%s)", event.EventType)
+			continue
+		}
+
+		select {
+		case events <- event:
+		case <-b.stopCh:
+			return false
+		}
+	}
+}
+
+// livenessProbe periodically issues a cheap unary RPC. It keeps the NAT
+// mapping warm during long idle periods and, unlike a TCP read timeout, detects
+// a dead peer within one probe interval. When the peer is gone the connection
+// is closed so the blocked Recv() returns and the reconnect loop takes over.
+func (b *Builder) livenessProbe(done <-chan struct{}) {
+	ticker := time.NewTicker(defaultLivenessInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-b.stopCh:
+			return
+		case <-done:
+			return
+		case <-ticker.C:
+		}
+
+		rpc := b.currentRPC()
+		if rpc == nil {
+			continue
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), defaultLivenessTimeout)
+		_, err := rpc.GetVersion(ctx, &commonpb.Empty{})
+		cancel()
+		if err != nil {
+			builderLog.Warnf("Liveness probe failed (%s), recycling connection", err)
+			b.closeConn()
+			return
+		}
+	}
 }
 
 // handleBuildEvent - Handle an individual build event
 func (b *Builder) handleBuildEvent(event *clientpb.Event) {
+	rpc := b.currentRPC()
+	if rpc == nil {
+		builderLog.Errorf("no active connection, dropping build event")
+		return
+	}
 
 	parts := strings.Split(string(event.Data), ":")
 	if len(parts) < 2 {
@@ -131,13 +359,13 @@ func (b *Builder) handleBuildEvent(event *clientpb.Event) {
 
 	implantBuildID := parts[1]
 	builderLog.Infof("Build event for implant build id: %s", implantBuildID)
-	extConfig, err := b.rpc.GenerateExternalGetBuildConfig(context.Background(), &clientpb.ImplantBuild{
+	extConfig, err := rpc.GenerateExternalGetBuildConfig(context.Background(), &clientpb.ImplantBuild{
 		ID:   implantBuildID,
 		Name: b.externalBuilder.Name,
 	})
 	if err != nil {
 		builderLog.Errorf("Failed to get build config: %s", err)
-		b.rpc.BuilderTrigger(context.Background(), &clientpb.Event{
+		rpc.BuilderTrigger(context.Background(), &clientpb.Event{
 			EventType: consts.ExternalBuildFailedEvent,
 			Data:      []byte(fmt.Sprintf("%s:%s", implantBuildID, err.Error())),
 		})
@@ -145,7 +373,7 @@ func (b *Builder) handleBuildEvent(event *clientpb.Event) {
 	}
 	if extConfig == nil {
 		builderLog.Errorf("nil extConfig")
-		b.rpc.BuilderTrigger(context.Background(), &clientpb.Event{
+		rpc.BuilderTrigger(context.Background(), &clientpb.Event{
 			EventType: consts.ExternalBuildFailedEvent,
 			Data:      []byte(fmt.Sprintf("%s:%s", implantBuildID, "nil external config")),
 		})
@@ -153,7 +381,7 @@ func (b *Builder) handleBuildEvent(event *clientpb.Event) {
 	}
 	if !isSupportedTarget(b.externalBuilder.Targets, extConfig.Config) {
 		builderLog.Warnf("Skipping event, unsupported target %s:%s/%s", extConfig.Config.Format, extConfig.Config.GOOS, extConfig.Config.GOARCH)
-		b.rpc.BuilderTrigger(context.Background(), &clientpb.Event{
+		rpc.BuilderTrigger(context.Background(), &clientpb.Event{
 			EventType: consts.ExternalBuildFailedEvent,
 			Data: []byte(
 				fmt.Sprintf("%s:%s", implantBuildID, fmt.Sprintf("unsupported target %s:%s/%s", extConfig.Config.Format, extConfig.Config.GOOS, extConfig.Config.GOARCH)),
@@ -163,7 +391,7 @@ func (b *Builder) handleBuildEvent(event *clientpb.Event) {
 	}
 	if extConfig.Config.TemplateName != "sliver" {
 		builderLog.Warnf("Reject event, unsupported template '%s'", extConfig.Config.TemplateName)
-		b.rpc.BuilderTrigger(context.Background(), &clientpb.Event{
+		rpc.BuilderTrigger(context.Background(), &clientpb.Event{
 			EventType: consts.ExternalBuildFailedEvent,
 			Data:      []byte(fmt.Sprintf("%s:%s", implantBuildID, "Unsupported template")),
 		})
@@ -176,7 +404,7 @@ func (b *Builder) handleBuildEvent(event *clientpb.Event) {
 	builderLog.Infof("    [c2] mtls:%t wg:%t http/s:%t dns:%t", extModel.IncludeMTLS, extModel.IncludeWG, extModel.IncludeHTTP, extModel.IncludeDNS)
 	builderLog.Infof("[pivots] tcp:%t named-pipe:%t", extModel.IncludeTCP, extModel.IncludeNamePipe)
 
-	b.rpc.BuilderTrigger(context.Background(), &clientpb.Event{
+	rpc.BuilderTrigger(context.Background(), &clientpb.Event{
 		EventType: consts.AcknowledgeBuildEvent,
 		Data:      []byte(implantBuildID),
 	})
@@ -184,7 +412,7 @@ func (b *Builder) handleBuildEvent(event *clientpb.Event) {
 	httpC2Config, err := db.LoadHTTPC2ConfigByName(extConfig.Config.HTTPC2ConfigName)
 	if err != nil {
 		builderLog.Errorf("Failed to load c2 config: %s", err)
-		b.rpc.BuilderTrigger(context.Background(), &clientpb.Event{
+		rpc.BuilderTrigger(context.Background(), &clientpb.Event{
 			EventType: consts.ExternalBuildFailedEvent,
 			Data:      []byte(fmt.Sprintf("%s:%s", implantBuildID, err.Error())),
 		})
@@ -220,7 +448,7 @@ func (b *Builder) handleBuildEvent(event *clientpb.Event) {
 		b.mutex.Unlock()
 	default:
 		builderLog.Errorf("invalid output format: %s", extConfig.Config.Format)
-		b.rpc.BuilderTrigger(context.Background(), &clientpb.Event{
+		rpc.BuilderTrigger(context.Background(), &clientpb.Event{
 			EventType: consts.ExternalBuildFailedEvent,
 			Data:      []byte(fmt.Sprintf("%s:%s", implantBuildID, err)),
 		})
@@ -228,7 +456,7 @@ func (b *Builder) handleBuildEvent(event *clientpb.Event) {
 	}
 	if err != nil {
 		builderLog.Errorf("Failed to generate sliver: %s", err)
-		b.rpc.BuilderTrigger(context.Background(), &clientpb.Event{
+		rpc.BuilderTrigger(context.Background(), &clientpb.Event{
 			EventType: consts.ExternalBuildFailedEvent,
 			Data:      []byte(fmt.Sprintf("%s:%s", implantBuildID, err.Error())),
 		})
@@ -239,7 +467,7 @@ func (b *Builder) handleBuildEvent(event *clientpb.Event) {
 	data, err := os.ReadFile(fPath)
 	if err != nil {
 		builderLog.Errorf("Failed to read generated sliver: %s", err)
-		b.rpc.BuilderTrigger(context.Background(), &clientpb.Event{
+		rpc.BuilderTrigger(context.Background(), &clientpb.Event{
 			EventType: consts.ExternalBuildFailedEvent,
 			Data:      []byte(fmt.Sprintf("%s:%s", implantBuildID, err.Error())),
 		})
@@ -249,7 +477,7 @@ func (b *Builder) handleBuildEvent(event *clientpb.Event) {
 	fileName := filepath.Base(extConfig.Build.Name) + extConfig.Config.Extension
 
 	builderLog.Infof("Uploading '%s' to server ...", extConfig.Build.Name)
-	_, err = b.rpc.GenerateExternalSaveBuild(context.Background(), &clientpb.ExternalImplantBinary{
+	_, err = rpc.GenerateExternalSaveBuild(context.Background(), &clientpb.ExternalImplantBinary{
 		Name:           b.externalBuilder.Name,
 		ImplantBuildID: extConfig.Build.ID,
 		File: &commonpb.File{
@@ -259,13 +487,13 @@ func (b *Builder) handleBuildEvent(event *clientpb.Event) {
 	})
 	if err != nil {
 		builderLog.Errorf("Failed to save build: %s", err)
-		b.rpc.BuilderTrigger(context.Background(), &clientpb.Event{
+		rpc.BuilderTrigger(context.Background(), &clientpb.Event{
 			EventType: consts.ExternalBuildFailedEvent,
 			Data:      []byte(fmt.Sprintf("%s:%s", implantBuildID, err.Error())),
 		})
 		return
 	}
-	b.rpc.BuilderTrigger(context.Background(), &clientpb.Event{
+	rpc.BuilderTrigger(context.Background(), &clientpb.Event{
 		EventType: consts.ExternalBuildCompletedEvent,
 		Data:      []byte(fmt.Sprintf("%s:%s", implantBuildID, extConfig.Build.Name)),
 	})

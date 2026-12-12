@@ -152,6 +152,13 @@ func newServer(cfg Config, rpc rpcpb.SliverRPCClient, logger *log.Logger) *Slive
 		mcpapi.WithReadOnlyHintAnnotation(false),
 		mcpapi.WithDestructiveHintAnnotation(true),
 	)
+	bashTool := mcpapi.NewTool(
+		bashToolName,
+		mcpapi.WithDescription("Execute a command on a remote session or beacon through the platform shell and return stdout, stderr, and the exit status."),
+		mcpapi.WithInputSchema[bashArgs](),
+		mcpapi.WithReadOnlyHintAnnotation(false),
+		mcpapi.WithDestructiveHintAnnotation(true),
+	)
 	srv := &SliverMCPServer{
 		Rpc:    rpc,
 		server: base,
@@ -168,6 +175,7 @@ func newServer(cfg Config, rpc rpcpb.SliverRPCClient, logger *log.Logger) *Slive
 	srv.server.AddTool(mkdirTool, srv.mkdirHandler)
 	srv.server.AddTool(chmodTool, srv.chmodHandler)
 	srv.server.AddTool(chownTool, srv.chownHandler)
+	srv.server.AddTool(bashTool, srv.bashHandler)
 	return srv
 }
 

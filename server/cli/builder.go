@@ -32,6 +32,7 @@ import (
 	clientAssets "github.com/bishopfox/sliver/client/assets"
 	"github.com/bishopfox/sliver/client/transport"
 	"github.com/bishopfox/sliver/protobuf/clientpb"
+	"github.com/bishopfox/sliver/protobuf/rpcpb"
 	"github.com/bishopfox/sliver/server/assets"
 	"github.com/bishopfox/sliver/server/builder"
 	"github.com/bishopfox/sliver/server/c2"
@@ -39,6 +40,7 @@ import (
 	"github.com/bishopfox/sliver/server/log"
 	"github.com/bishopfox/sliver/server/version"
 	"github.com/spf13/cobra"
+	"google.golang.org/grpc"
 )
 
 var (
@@ -73,6 +75,7 @@ func initBuilderCmd() *cobra.Command {
 }
 
 var builders []*builder.Builder
+var buildersMu sync.Mutex
 
 var builderCmd = &cobra.Command{
 	Use:   "builder",
@@ -149,7 +152,7 @@ var builderCmd = &cobra.Command{
 				reloadBuilders(cmd, config, multipleBuilders)
 			case <-sigInt:
 				builderLog.Info("Received SIGINT, stopping all builders")
-				for _, builderInst := range builders {
+				for _, builderInst := range snapshotBuilders() {
 					builderInst.Stop()
 				}
 				return
@@ -193,8 +196,10 @@ func startBuilders(cmd *cobra.Command, config string, multpile bool) {
 			builderLog.Errorf("Failed to create builder: %s", err)
 			os.Exit(-1)
 		}
-		// Start single builder (blocking call)
-		singleBuilder.Start()
+		// Start the builder in a goroutine so SIGHUP/SIGINT keep working while
+		// it blocks listening for build events.
+		addBuilder(singleBuilder)
+		go singleBuilder.Start()
 	} else {
 		// Multiple builders
 		builderLog.Infof("Reading config dir: %s", config)
@@ -213,7 +218,7 @@ func startBuilders(cmd *cobra.Command, config string, multpile bool) {
 					builderLog.Errorf("Failed to create builder: %s", err)
 					return
 				}
-				builders = append(builders, builderInst)
+				addBuilder(builderInst)
 				builderInst.Start()
 			}()
 			return nil
@@ -225,12 +230,27 @@ func startBuilders(cmd *cobra.Command, config string, multpile bool) {
 	}
 }
 
+func addBuilder(builderInst *builder.Builder) {
+	buildersMu.Lock()
+	defer buildersMu.Unlock()
+	builders = append(builders, builderInst)
+}
+
+func snapshotBuilders() []*builder.Builder {
+	buildersMu.Lock()
+	defer buildersMu.Unlock()
+	return append([]*builder.Builder(nil), builders...)
+}
+
 func reloadBuilders(cmd *cobra.Command, config string, multiple bool) {
 	builderLog.Infof("Reloading builders")
-	for _, builderInst := range builders {
+	previous := snapshotBuilders()
+	buildersMu.Lock()
+	builders = nil
+	buildersMu.Unlock()
+	for _, builderInst := range previous {
 		builderInst.Stop()
 	}
-	builders = nil
 	startBuilders(cmd, config, multiple)
 }
 
@@ -262,7 +282,12 @@ func createBuilder(cmd *cobra.Command, configPath string, mutex *sync.Mutex) (*b
 		return nil, err
 	}
 
-	return builder.NewBuilder(externalBuilder, mutex, rpc, ln), nil
+	connect := func() (rpcpb.SliverRPCClient, *grpc.ClientConn, error) {
+		builderLog.Infof("Reconnecting to %s@%s:%d ...", config.Operator, config.LHost, config.LPort)
+		return transport.MTLSConnect(config)
+	}
+
+	return builder.NewBuilderWithConnect(externalBuilder, mutex, rpc, ln, connect), nil
 }
 
 func parseBuilderConfigFlags(cmd *cobra.Command) *clientpb.Builder {

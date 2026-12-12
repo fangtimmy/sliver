@@ -54,3 +54,26 @@ sliver > mcp start --transport http
 You can use `mcp stop` to stop the server, see `mcp start --help` for additional options when starting the MCP server.
 
 On first HTTP/SSE use, Sliver generates a random 128-bit token and saves it to `~/.sliver-client/mcp.yaml`. Every MCP HTTP/SSE request must include that token exactly in the `Authorization` header. If `mcp.yaml` already exists, the listener will only start when the token is at least 8 characters long.
+
+## Tools
+
+Every tool takes either `session_id` or `beacon_id`:
+
+| Tool | Description |
+| --- | --- |
+| `list_sessions_and_beacons` | List active sessions and beacons. |
+| `bash` | Execute a command on the target through the platform shell (`/bin/sh -c` on Unix, `cmd.exe /c` on Windows) and return `stdout`, `stderr`, and `exit_status`. |
+| `fs_ls` | List a remote directory. |
+| `fs_cd` | Change the working directory of a session. |
+| `fs_cat` | Read a remote file. |
+| `fs_pwd` | Print the working directory. |
+| `fs_rm` | Remove a file or directory. |
+| `fs_mv` | Move/rename a path. |
+| `fs_cp` | Copy a path. |
+| `fs_mkdir` | Create a directory. |
+| `fs_chmod` | Change permissions. |
+| `fs_chown` | Change ownership. |
+
+`bash` accepts `command`, plus optional `cwd`, `timeout_seconds` (default 300), and `max_output_bytes` (default 128 KiB per stream). Beacon targets queue the command as a task; pass `wait: true` to block until the task completes.
+
+> `bash` runs commands with the implant's privileges. Every invocation is written to the MCP log, but there is no approval prompt: only expose the MCP listener to clients you trust.
