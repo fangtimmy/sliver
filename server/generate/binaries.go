@@ -838,6 +838,24 @@ func SliverExecutable(name string, build *clientpb.ImplantBuild, config *clientp
 	return dest, err
 }
 
+// lockBuildDir marks a project dir as in use until release is called. The marker
+// is a sibling of the dir so that the dir can be wiped while the marker stands.
+func lockBuildDir(projectDir string) (func(), error) {
+	marker := projectDir + ".building"
+	if err := os.MkdirAll(filepath.Dir(projectDir), 0700); err != nil {
+		return nil, fmt.Errorf("create build root: %w", err)
+	}
+	handle, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		if os.IsExist(err) {
+			return nil, fmt.Errorf("a build named %q is already running", filepath.Base(projectDir))
+		}
+		return nil, fmt.Errorf("mark build dir %s: %w", marker, err)
+	}
+	handle.Close()
+	return func() { _ = os.Remove(marker) }, nil
+}
+
 // This function is a little too long, we should probably refactor it as some point
 func renderSliverGoCode(name string, build *clientpb.ImplantBuild, config *clientpb.ImplantConfig, goConfig *gogo.GoConfig, pbC2Implant *clientpb.HTTPC2ImplantConfig) (string, error) {
 	target := fmt.Sprintf("%s/%s", config.GOOS, config.GOARCH)
@@ -853,8 +871,25 @@ func renderSliverGoCode(name string, build *clientpb.ImplantBuild, config *clien
 
 	sliversDir := GetSliversDir() // ~/.sliver/slivers
 	projectGoPathDir := filepath.Join(sliversDir, config.GOOS, config.GOARCH, filepath.Base(name))
-	if _, err := os.Stat(projectGoPathDir); os.IsNotExist(err) {
-		os.MkdirAll(projectGoPathDir, 0700)
+	// One build per name at a time. Two compiles sharing this tree rewrite each
+	// other's sources, and the loser fails somewhere unrelated with an error
+	// nobody can act on; the marker makes it a sentence instead.
+	release, err := lockBuildDir(projectGoPathDir)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+
+	// A build always starts from an empty tree. The sources are re-extracted
+	// into it on every run, so nothing is cached by keeping it, and a tree left
+	// behind by an interrupted build is worse than useless: the import rewrite
+	// sees the packages it renamed last time and refuses with "target exists",
+	// which makes a name that once failed fail forever.
+	if err := os.RemoveAll(projectGoPathDir); err != nil {
+		return "", fmt.Errorf("clean build dir %s: %w", projectGoPathDir, err)
+	}
+	if err := os.MkdirAll(projectGoPathDir, 0700); err != nil {
+		return "", fmt.Errorf("create build dir %s: %w", projectGoPathDir, err)
 	}
 	goConfig.ProjectDir = projectGoPathDir
 
