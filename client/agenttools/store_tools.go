@@ -1,9 +1,8 @@
-package aitools
+package agenttools
 
 import (
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -11,10 +10,6 @@ import (
 	clientcredentials "github.com/bishopfox/sliver/client/credentials"
 	"github.com/bishopfox/sliver/protobuf/clientpb"
 	"github.com/bishopfox/sliver/protobuf/commonpb"
-	serverai "github.com/bishopfox/sliver/server/ai"
-	"github.com/bishopfox/sliver/server/db"
-	"github.com/bishopfox/sliver/server/db/models"
-	serverloot "github.com/bishopfox/sliver/server/loot"
 )
 
 const aiLootReadDefaultMaxBytes = 64 * 1024
@@ -131,8 +126,8 @@ type credentialDeleteResult struct {
 	Deleted     credentialSummary `json:"deleted"`
 }
 
-func storeToolDefinitions() []serverai.AgenticToolDefinition {
-	return []serverai.AgenticToolDefinition{
+func (e *Executor) storeDefinitions() []Definition {
+	return []Definition{
 		{
 			Name:        "loot_list",
 			Description: "List loot entries from the server loot store. Results include metadata only, not file content.",
@@ -238,7 +233,7 @@ func storeToolDefinitions() []serverai.AgenticToolDefinition {
 	}
 }
 
-func (e *executor) callStoreTool(ctx context.Context, name string, arguments string) (string, bool, error) {
+func (e *Executor) callStoreTool(ctx context.Context, name string, arguments string) (string, bool, error) {
 	switch strings.TrimSpace(name) {
 	case "loot_list":
 		result, err := e.callLootList(ctx)
@@ -293,14 +288,17 @@ func (e *executor) callStoreTool(ctx context.Context, name string, arguments str
 	}
 }
 
-func (e *executor) callLootList(_ context.Context) (string, error) {
-	allLoot := serverloot.GetLootStore().All()
-	if allLoot == nil {
-		return "", fmt.Errorf("failed to load loot store")
+func (e *Executor) callLootList(ctx context.Context) (string, error) {
+	if e.store == nil {
+		return "", fmt.Errorf("loot store is unavailable")
+	}
+	entries, err := e.store.LootList(ctx)
+	if err != nil {
+		return "", err
 	}
 
-	summaries := make([]lootSummary, 0, len(allLoot.GetLoot()))
-	for _, entry := range allLoot.GetLoot() {
+	summaries := make([]lootSummary, 0, len(entries))
+	for _, entry := range entries {
 		if entry == nil {
 			continue
 		}
@@ -319,7 +317,10 @@ func (e *executor) callLootList(_ context.Context) (string, error) {
 	})
 }
 
-func (e *executor) callLootAdd(_ context.Context, args lootAddToolArgs) (string, error) {
+func (e *Executor) callLootAdd(ctx context.Context, args lootAddToolArgs) (string, error) {
+	if e.store == nil {
+		return "", fmt.Errorf("loot store is unavailable")
+	}
 	name := strings.TrimSpace(args.Name)
 	if name == "" {
 		return "", fmt.Errorf("name is required")
@@ -339,7 +340,7 @@ func (e *executor) callLootAdd(_ context.Context, args lootAddToolArgs) (string,
 		fileName = name
 	}
 
-	entry, err := serverloot.GetLootStore().Add(&clientpb.Loot{
+	entry, err := e.store.LootAdd(ctx, &clientpb.Loot{
 		Name:           name,
 		FileType:       fileType,
 		OriginHostUUID: strings.TrimSpace(args.OriginHostUUID),
@@ -354,13 +355,12 @@ func (e *executor) callLootAdd(_ context.Context, args lootAddToolArgs) (string,
 	return marshalToolResult(lootSummaryFromProtobuf(entry))
 }
 
-func (e *executor) callLootRead(_ context.Context, args lootReadToolArgs) (string, error) {
-	record, err := resolveLootRecord(args.LootID)
-	if err != nil {
-		return "", err
+func (e *Executor) callLootRead(ctx context.Context, args lootReadToolArgs) (string, error) {
+	if e.store == nil {
+		return "", fmt.Errorf("loot store is unavailable")
 	}
 
-	entry, err := serverloot.GetLootStore().GetContent(record.ID.String(), true)
+	entry, err := e.store.LootContent(ctx, args.LootID, true)
 	if err != nil {
 		return "", err
 	}
@@ -398,17 +398,16 @@ func (e *executor) callLootRead(_ context.Context, args lootReadToolArgs) (strin
 	return marshalToolResult(result)
 }
 
-func (e *executor) callLootDelete(_ context.Context, args lootDeleteToolArgs) (string, error) {
-	record, err := resolveLootRecord(args.LootID)
-	if err != nil {
-		return "", err
+func (e *Executor) callLootDelete(ctx context.Context, args lootDeleteToolArgs) (string, error) {
+	if e.store == nil {
+		return "", fmt.Errorf("loot store is unavailable")
 	}
 
-	entry, err := serverloot.GetLootStore().GetContent(record.ID.String(), false)
+	entry, err := e.store.LootContent(ctx, args.LootID, false)
 	if err != nil {
 		return "", err
 	}
-	if err := serverloot.GetLootStore().Rm(record.ID.String()); err != nil {
+	if err := e.store.LootRm(ctx, args.LootID); err != nil {
 		return "", err
 	}
 
@@ -418,18 +417,21 @@ func (e *executor) callLootDelete(_ context.Context, args lootDeleteToolArgs) (s
 	})
 }
 
-func (e *executor) callCredentialsList(_ context.Context) (string, error) {
-	dbCreds := []*models.Credential{}
-	if err := db.Session().Where(&models.Credential{}).Find(&dbCreds).Error; err != nil {
+func (e *Executor) callCredentialsList(ctx context.Context) (string, error) {
+	if e.store == nil {
+		return "", fmt.Errorf("credential store is unavailable")
+	}
+	credentials, err := e.store.CredentialsList(ctx)
+	if err != nil {
 		return "", err
 	}
 
-	summaries := make([]credentialSummary, 0, len(dbCreds))
-	for _, cred := range dbCreds {
+	summaries := make([]credentialSummary, 0, len(credentials))
+	for _, cred := range credentials {
 		if cred == nil {
 			continue
 		}
-		summaries = append(summaries, credentialSummaryFromProtobuf(cred.ToProtobuf()))
+		summaries = append(summaries, credentialSummaryFromProtobuf(cred))
 	}
 	sort.Slice(summaries, func(i, j int) bool {
 		if summaries[i].Collection == summaries[j].Collection {
@@ -447,7 +449,10 @@ func (e *executor) callCredentialsList(_ context.Context) (string, error) {
 	})
 }
 
-func (e *executor) callCredentialsAdd(_ context.Context, args credentialsAddToolArgs) (string, error) {
+func (e *Executor) callCredentialsAdd(ctx context.Context, args credentialsAddToolArgs) (string, error) {
+	if e.store == nil {
+		return "", fmt.Errorf("credential store is unavailable")
+	}
 	if strings.TrimSpace(args.Username) == "" && args.Plaintext == "" && args.Hash == "" {
 		return "", fmt.Errorf("at least one of username, plaintext, or hash is required")
 	}
@@ -457,38 +462,45 @@ func (e *executor) callCredentialsAdd(_ context.Context, args credentialsAddTool
 		return "", err
 	}
 
-	record := &models.Credential{
+	credential, err := e.store.CredentialAdd(ctx, &clientpb.Credential{
 		Collection:     strings.TrimSpace(args.Collection),
 		Username:       strings.TrimSpace(args.Username),
 		Plaintext:      args.Plaintext,
 		Hash:           args.Hash,
-		HashType:       int32(hashType),
+		HashType:       hashType,
 		IsCracked:      args.Plaintext != "" && args.Hash != "",
-		OriginHostUUID: models.ParseUUIDOrNil(strings.TrimSpace(args.OriginHostUUID)),
-	}
-	if err := db.Session().Create(record).Error; err != nil {
-		return "", err
-	}
-
-	return marshalToolResult(credentialReadResultFromProtobuf(record.ToProtobuf()))
-}
-
-func (e *executor) callCredentialsRead(_ context.Context, args credentialReadToolArgs) (string, error) {
-	record, err := resolveCredentialRecord(args.CredentialID)
-	if err != nil {
-		return "", err
-	}
-	return marshalToolResult(credentialReadResultFromProtobuf(record.ToProtobuf()))
-}
-
-func (e *executor) callCredentialsDelete(_ context.Context, args credentialDeleteToolArgs) (string, error) {
-	record, err := resolveCredentialRecord(args.CredentialID)
+		OriginHostUUID: strings.TrimSpace(args.OriginHostUUID),
+	})
 	if err != nil {
 		return "", err
 	}
 
-	summary := credentialSummaryFromProtobuf(record.ToProtobuf())
-	if err := db.Session().Delete(record).Error; err != nil {
+	return marshalToolResult(credentialReadResultFromProtobuf(credential))
+}
+
+func (e *Executor) callCredentialsRead(ctx context.Context, args credentialReadToolArgs) (string, error) {
+	if e.store == nil {
+		return "", fmt.Errorf("credential store is unavailable")
+	}
+	credential, err := e.store.Credential(ctx, args.CredentialID)
+	if err != nil {
+		return "", err
+	}
+	return marshalToolResult(credentialReadResultFromProtobuf(credential))
+}
+
+func (e *Executor) callCredentialsDelete(ctx context.Context, args credentialDeleteToolArgs) (string, error) {
+	if e.store == nil {
+		return "", fmt.Errorf("credential store is unavailable")
+	}
+
+	credential, err := e.store.Credential(ctx, args.CredentialID)
+	if err != nil {
+		return "", err
+	}
+
+	summary := credentialSummaryFromProtobuf(credential)
+	if err := e.store.CredentialRm(ctx, args.CredentialID); err != nil {
 		return "", err
 	}
 
@@ -633,104 +645,6 @@ func normalizeEnumName(name string) string {
 	return replacer.Replace(name)
 }
 
-func resolveLootRecord(id string) (*models.Loot, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return nil, fmt.Errorf("loot_id is required")
-	}
-
-	if lootID := models.ParseUUIDOrNil(id); lootID != models.NilUUID() {
-		record := &models.Loot{}
-		err := db.Session().Where(&models.Loot{ID: lootID}).First(record).Error
-		if err == nil {
-			return record, nil
-		}
-		if !errors.Is(err, db.ErrRecordNotFound) {
-			return nil, err
-		}
-	}
-
-	records := []*models.Loot{}
-	if err := db.Session().Where(&models.Loot{}).Find(&records).Error; err != nil {
-		return nil, err
-	}
-
-	matches := make([]*models.Loot, 0, 1)
-	for _, record := range records {
-		if record != nil && strings.HasPrefix(record.ID.String(), id) {
-			matches = append(matches, record)
-		}
-	}
-	switch len(matches) {
-	case 0:
-		return nil, fmt.Errorf("loot %q not found", id)
-	case 1:
-		return matches[0], nil
-	default:
-		return nil, fmt.Errorf("loot ID prefix %q is ambiguous: %s", id, joinRecordIDsLoot(matches))
-	}
-}
-
-func resolveCredentialRecord(id string) (*models.Credential, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return nil, fmt.Errorf("credential_id is required")
-	}
-
-	if credentialID := models.ParseUUIDOrNil(id); credentialID != models.NilUUID() {
-		record := &models.Credential{}
-		err := db.Session().Where(&models.Credential{ID: credentialID}).First(record).Error
-		if err == nil {
-			return record, nil
-		}
-		if !errors.Is(err, db.ErrRecordNotFound) {
-			return nil, err
-		}
-	}
-
-	records := []*models.Credential{}
-	if err := db.Session().Where(&models.Credential{}).Find(&records).Error; err != nil {
-		return nil, err
-	}
-
-	matches := make([]*models.Credential, 0, 1)
-	for _, record := range records {
-		if record != nil && strings.HasPrefix(record.ID.String(), id) {
-			matches = append(matches, record)
-		}
-	}
-	switch len(matches) {
-	case 0:
-		return nil, fmt.Errorf("credential %q not found", id)
-	case 1:
-		return matches[0], nil
-	default:
-		return nil, fmt.Errorf("credential ID prefix %q is ambiguous: %s", id, joinRecordIDsCredential(matches))
-	}
-}
-
-func joinRecordIDsLoot(records []*models.Loot) string {
-	ids := make([]string, 0, len(records))
-	for _, record := range records {
-		if record == nil || record.ID == models.NilUUID() {
-			continue
-		}
-		ids = append(ids, record.ID.String())
-	}
-	return joinRecordIDs(ids)
-}
-
-func joinRecordIDsCredential(records []*models.Credential) string {
-	ids := make([]string, 0, len(records))
-	for _, record := range records {
-		if record == nil || record.ID == models.NilUUID() {
-			continue
-		}
-		ids = append(ids, record.ID.String())
-	}
-	return joinRecordIDs(ids)
-}
-
 func joinRecordIDs(ids []string) string {
 	sort.Strings(ids)
 	if len(ids) > 5 {
@@ -797,7 +711,7 @@ func hashTypeName(hashType clientpb.HashType) string {
 
 func cleanUUIDString(raw string) string {
 	raw = strings.TrimSpace(raw)
-	if raw == models.NilUUID().String() {
+	if raw == "00000000-0000-0000-0000-000000000000" {
 		return ""
 	}
 	return raw

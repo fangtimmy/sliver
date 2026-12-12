@@ -1,4 +1,4 @@
-package aitools
+package agenttools
 
 import (
 	"encoding/json"
@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/bishopfox/sliver/client/packages"
-	serverassets "github.com/bishopfox/sliver/server/assets"
 	"github.com/bishopfox/sliver/util"
 )
 
@@ -124,8 +123,7 @@ type extensionCandidate struct {
 	RootPath string
 }
 
-func loadAIAliases() ([]*aiAliasManifest, []string) {
-	storeDir := serverassets.GetAIAliasesDir()
+func loadAIAliases(storeDir string) ([]*aiAliasManifest, []string) {
 	dirEntries, err := os.ReadDir(storeDir)
 	if err != nil {
 		return nil, []string{fmt.Sprintf("failed to read alias store %s: %s", storeDir, err)}
@@ -156,8 +154,7 @@ func loadAIAliases() ([]*aiAliasManifest, []string) {
 	return aliases, warnings
 }
 
-func loadAIExtensions() ([]*aiExtensionManifest, []string) {
-	storeDir := serverassets.GetAIExtensionsDir()
+func loadAIExtensions(storeDir string) ([]*aiExtensionManifest, []string) {
 	dirEntries, err := os.ReadDir(storeDir)
 	if err != nil {
 		return nil, []string{fmt.Sprintf("failed to read extension store %s: %s", storeDir, err)}
@@ -380,7 +377,7 @@ func selectAIAlias(manifests []*aiAliasManifest, commandName string, rootPath st
 		if rootPath != "" {
 			return nil, fmt.Errorf("alias command %q not found at root_path %q", commandName, rootPath)
 		}
-		return nil, fmt.Errorf("alias command %q not found in %s", commandName, serverassets.GetAIAliasesDir())
+		return nil, fmt.Errorf("alias command %q not found in the alias store", commandName)
 	case 1:
 		return candidates[0], nil
 	}
@@ -434,7 +431,7 @@ func selectAIExtensionCommand(manifests []*aiExtensionManifest, commandName stri
 		if rootPath != "" {
 			return nil, fmt.Errorf("extension command %q not found at root_path %q", commandName, rootPath)
 		}
-		return nil, fmt.Errorf("extension command %q not found in %s", commandName, serverassets.GetAIExtensionsDir())
+		return nil, fmt.Errorf("extension command %q not found in the extension store", commandName)
 	case 1:
 		return candidates[0].Command, nil
 	}

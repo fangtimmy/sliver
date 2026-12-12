@@ -57,23 +57,38 @@ On first HTTP/SSE use, Sliver generates a random 128-bit token and saves it to `
 
 ## Tools
 
-Every tool takes either `session_id` or `beacon_id`:
+Every MCP tool comes from the same registry as the server-side AI agent
+(`client/agenttools`), so the two surfaces cannot drift. Tools take either
+`session_id` or `beacon_id`; the server-side AI loop may omit both and fall back
+to the conversation target.
 
-| Tool | Description |
+| Group | Tools |
 | --- | --- |
-| `list_sessions_and_beacons` | List active sessions and beacons. |
-| `bash` | Execute a command on the target through the platform shell (`/bin/sh -c` on Unix, `cmd.exe /c` on Windows) and return `stdout`, `stderr`, and `exit_status`. |
-| `fs_ls` | List a remote directory. |
-| `fs_cd` | Change the working directory of a session. |
-| `fs_cat` | Read a remote file. |
-| `fs_pwd` | Print the working directory. |
-| `fs_rm` | Remove a file or directory. |
-| `fs_mv` | Move/rename a path. |
-| `fs_cp` | Copy a path. |
-| `fs_mkdir` | Create a directory. |
-| `fs_chmod` | Change permissions. |
-| `fs_chown` | Change ownership. |
+| Discovery | `list_sessions_and_beacons` |
+| Shell / execution | `bash`, `exec_command` |
+| Filesystem | `fs_ls`, `fs_cat`, `fs_pwd`, `fs_cd`, `fs_head`, `fs_tail`, `fs_mv`, `fs_cp`, `fs_rm`, `fs_mkdir`, `fs_chmod`, `fs_chown`, `fs_chtimes`, `fs_mount` |
+| System / recon | `ps`, `netstat`, `ifconfig`, `env`, `info`, `getpid`, `getuid`, `ping`, `screenshot` |
+| Encoding | `base32_encode`, `base32_decode`, `base64_encode`, `base64_decode`, `gzip_encode`, `gzip_decode`, `hex_encode`, `hex_decode` |
+| Loot | `loot_list`, `loot_read`, `loot_add`, `loot_delete` |
+| Credentials | `credentials_list`, `credentials_read`, `credentials_add`, `credentials_delete` |
+| AI packages | `search_aliases`, `search_extensions`, `execute_alias`, `execute_extension` |
 
-`bash` accepts `command`, plus optional `cwd`, `timeout_seconds` (default 300), and `max_output_bytes` (default 128 KiB per stream). Beacon targets queue the command as a task; pass `wait: true` to block until the task completes.
+Notes:
 
-> `bash` runs commands with the implant's privileges. Every invocation is written to the MCP log, but there is no approval prompt: only expose the MCP listener to clients you trust.
+- `bash` runs a command line through the platform shell (`/bin/sh -c` on Unix,
+  `cmd.exe /c` on Windows) and returns `stdout`, `stderr` and `exit_status`.
+  Optional `cwd`, `timeout_seconds` (default 300) and `max_output_bytes`
+  (default 128 KiB per stream).
+- `exec_command` starts a specific program with an argument vector and extra
+  options (env, background, Windows token/PPID).
+- Loot and credential tools are backed by the server's stores. The client
+  implementation goes through the multiplayer RPCs, so a remote operator sees
+  and edits the same data as the teamserver console.
+- AI alias/extension tools read the local `ai/aliases` and `ai/extensions`
+  directories (`~/.sliver/ai` on the server, `~/.sliver-client/ai` on a client).
+- Beacon targets queue commands as tasks; tools wait for the task result before
+  returning.
+
+> Execution tools run with the implant's privileges and are logged to the MCP
+> log, but there is no approval prompt: only expose the MCP listener to clients
+> you trust.

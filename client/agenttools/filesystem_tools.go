@@ -1,4 +1,4 @@
-package aitools
+package agenttools
 
 import (
 	"context"
@@ -6,7 +6,6 @@ import (
 
 	"github.com/bishopfox/sliver/protobuf/commonpb"
 	"github.com/bishopfox/sliver/protobuf/sliverpb"
-	serverai "github.com/bishopfox/sliver/server/ai"
 )
 
 type moveToolArgs struct {
@@ -108,8 +107,45 @@ type mountResult struct {
 	Count  int               `json:"count"`
 }
 
-func filesystemToolDefinitions() []serverai.AgenticToolDefinition {
-	return []serverai.AgenticToolDefinition{
+func (e *Executor) filesystemDefinitions() []Definition {
+	return []Definition{
+		{
+			Name:        "fs_ls",
+			Description: "List the contents of a remote directory. If session_id and beacon_id are both omitted, the conversation target is used when available.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": mergeSchemaProperties(map[string]any{
+					"path": map[string]any{"type": "string", "description": "Directory path to list. Defaults to . when omitted."},
+				}),
+				"additionalProperties": false,
+			},
+			Hints: ToolHints{ReadOnly: true, Idempotent: true},
+		},
+		{
+			Name:        "fs_cat",
+			Description: "Download and return the contents of a remote file. If session_id and beacon_id are both omitted, the conversation target is used when available.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": mergeSchemaProperties(map[string]any{
+					"path":      map[string]any{"type": "string", "description": "Remote file path to download."},
+					"max_bytes": map[string]any{"type": "integer", "description": "Optional byte limit for the download."},
+					"max_lines": map[string]any{"type": "integer", "description": "Optional line limit for the download."},
+				}),
+				"required":             []string{"path"},
+				"additionalProperties": false,
+			},
+			Hints: ToolHints{ReadOnly: true, Idempotent: true},
+		},
+		{
+			Name:        "fs_pwd",
+			Description: "Return the current working directory of a remote session or beacon. If session_id and beacon_id are both omitted, the conversation target is used when available.",
+			Parameters: map[string]any{
+				"type":                 "object",
+				"properties":           targetSchemaProperties(),
+				"additionalProperties": false,
+			},
+			Hints: ToolHints{ReadOnly: true, Idempotent: true},
+		},
 		{
 			Name:        "fs_mv",
 			Description: "Move or rename a remote file or directory. If session_id and beacon_id are both omitted, the conversation target is used when available.",
@@ -256,7 +292,7 @@ func filesystemToolDefinitions() []serverai.AgenticToolDefinition {
 	}
 }
 
-func (e *executor) callMV(ctx context.Context, args moveToolArgs) (string, error) {
+func (e *Executor) callMV(ctx context.Context, args moveToolArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -267,6 +303,7 @@ func (e *executor) callMV(ctx context.Context, args moveToolArgs) (string, error
 
 	_, err = callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Mv, error) {
 			return e.backend.Mv(callCtx, &sliverpb.MvReq{Request: req, Src: args.Src, Dst: args.Dst})
@@ -279,7 +316,7 @@ func (e *executor) callMV(ctx context.Context, args moveToolArgs) (string, error
 	return marshalToolResult(moveResult{Src: args.Src, Dst: args.Dst})
 }
 
-func (e *executor) callCP(ctx context.Context, args copyToolArgs) (string, error) {
+func (e *Executor) callCP(ctx context.Context, args copyToolArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -290,6 +327,7 @@ func (e *executor) callCP(ctx context.Context, args copyToolArgs) (string, error
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Cp, error) {
 			return e.backend.Cp(callCtx, &sliverpb.CpReq{Request: req, Src: args.Src, Dst: args.Dst})
@@ -302,7 +340,7 @@ func (e *executor) callCP(ctx context.Context, args copyToolArgs) (string, error
 	return marshalToolResult(copyResult{Src: args.Src, Dst: args.Dst, BytesWritten: resp.BytesWritten})
 }
 
-func (e *executor) callRM(ctx context.Context, args removeToolArgs) (string, error) {
+func (e *Executor) callRM(ctx context.Context, args removeToolArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -313,6 +351,7 @@ func (e *executor) callRM(ctx context.Context, args removeToolArgs) (string, err
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Rm, error) {
 			return e.backend.Rm(callCtx, &sliverpb.RmReq{
@@ -330,7 +369,7 @@ func (e *executor) callRM(ctx context.Context, args removeToolArgs) (string, err
 	return marshalToolResult(pathResult{Path: resp.Path})
 }
 
-func (e *executor) callMkdir(ctx context.Context, args mkdirToolArgs) (string, error) {
+func (e *Executor) callMkdir(ctx context.Context, args mkdirToolArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -341,6 +380,7 @@ func (e *executor) callMkdir(ctx context.Context, args mkdirToolArgs) (string, e
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Mkdir, error) {
 			return e.backend.Mkdir(callCtx, &sliverpb.MkdirReq{Request: req, Path: args.Path})
@@ -353,7 +393,7 @@ func (e *executor) callMkdir(ctx context.Context, args mkdirToolArgs) (string, e
 	return marshalToolResult(pathResult{Path: resp.Path})
 }
 
-func (e *executor) callCD(ctx context.Context, args cdToolArgs) (string, error) {
+func (e *Executor) callCD(ctx context.Context, args cdToolArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -364,6 +404,7 @@ func (e *executor) callCD(ctx context.Context, args cdToolArgs) (string, error) 
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Pwd, error) {
 			return e.backend.Cd(callCtx, &sliverpb.CdReq{Request: req, Path: args.Path})
@@ -376,15 +417,15 @@ func (e *executor) callCD(ctx context.Context, args cdToolArgs) (string, error) 
 	return marshalToolResult(pathResult{Path: resp.Path})
 }
 
-func (e *executor) callHead(ctx context.Context, args headTailToolArgs) (string, error) {
+func (e *Executor) callHead(ctx context.Context, args headTailToolArgs) (string, error) {
 	return e.callHeadTail(ctx, args, true)
 }
 
-func (e *executor) callTail(ctx context.Context, args headTailToolArgs) (string, error) {
+func (e *Executor) callTail(ctx context.Context, args headTailToolArgs) (string, error) {
 	return e.callHeadTail(ctx, args, false)
 }
 
-func (e *executor) callHeadTail(ctx context.Context, args headTailToolArgs, head bool) (string, error) {
+func (e *Executor) callHeadTail(ctx context.Context, args headTailToolArgs, head bool) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -411,6 +452,7 @@ func (e *executor) callHeadTail(ctx context.Context, args headTailToolArgs, head
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Download, error) {
 			return e.backend.Download(callCtx, &sliverpb.DownloadReq{
@@ -443,7 +485,7 @@ func (e *executor) callHeadTail(ctx context.Context, args headTailToolArgs, head
 	})
 }
 
-func (e *executor) callChmod(ctx context.Context, args chmodToolArgs) (string, error) {
+func (e *Executor) callChmod(ctx context.Context, args chmodToolArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -454,6 +496,7 @@ func (e *executor) callChmod(ctx context.Context, args chmodToolArgs) (string, e
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Chmod, error) {
 			return e.backend.Chmod(callCtx, &sliverpb.ChmodReq{
@@ -471,7 +514,7 @@ func (e *executor) callChmod(ctx context.Context, args chmodToolArgs) (string, e
 	return marshalToolResult(pathResult{Path: resp.Path})
 }
 
-func (e *executor) callChown(ctx context.Context, args chownToolArgs) (string, error) {
+func (e *Executor) callChown(ctx context.Context, args chownToolArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -482,6 +525,7 @@ func (e *executor) callChown(ctx context.Context, args chownToolArgs) (string, e
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Chown, error) {
 			return e.backend.Chown(callCtx, &sliverpb.ChownReq{
@@ -500,7 +544,7 @@ func (e *executor) callChown(ctx context.Context, args chownToolArgs) (string, e
 	return marshalToolResult(pathResult{Path: resp.Path})
 }
 
-func (e *executor) callChtimes(ctx context.Context, args chtimesToolArgs) (string, error) {
+func (e *Executor) callChtimes(ctx context.Context, args chtimesToolArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -511,6 +555,7 @@ func (e *executor) callChtimes(ctx context.Context, args chtimesToolArgs) (strin
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Chtimes, error) {
 			return e.backend.Chtimes(callCtx, &sliverpb.ChtimesReq{
@@ -532,7 +577,7 @@ func (e *executor) callChtimes(ctx context.Context, args chtimesToolArgs) (strin
 	})
 }
 
-func (e *executor) callMount(ctx context.Context, args targetArgs) (string, error) {
+func (e *Executor) callMount(ctx context.Context, args targetArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -540,6 +585,7 @@ func (e *executor) callMount(ctx context.Context, args targetArgs) (string, erro
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Mount, error) {
 			return e.backend.Mount(callCtx, &sliverpb.MountReq{Request: req})

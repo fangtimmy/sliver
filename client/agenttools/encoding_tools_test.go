@@ -1,4 +1,4 @@
-package aitools
+package agenttools
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 )
 
 func TestValueEncodingToolsRoundTrip(t *testing.T) {
-	exec := &executor{}
+	exec := &Executor{}
 	ctx := context.Background()
 
 	cases := []struct {
@@ -65,7 +65,7 @@ func TestValueEncodingToolsRoundTrip(t *testing.T) {
 }
 
 func TestGzipEncodingToolsRoundTrip(t *testing.T) {
-	exec := &executor{}
+	exec := &Executor{}
 	ctx := context.Background()
 
 	encodedRaw, err := exec.CallTool(ctx, "gzip_encode", `{"text":"hello world"}`)
@@ -96,7 +96,7 @@ func TestGzipEncodingToolsRoundTrip(t *testing.T) {
 }
 
 func TestValueDecodingToolsRespectMaxBytes(t *testing.T) {
-	exec := &executor{}
+	exec := &Executor{}
 	ctx := context.Background()
 
 	encoded := stdbase64.StdEncoding.EncodeToString([]byte("abc"))

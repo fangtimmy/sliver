@@ -1,4 +1,4 @@
-package aitools
+package agenttools
 
 import (
 	"context"
@@ -35,6 +35,7 @@ func mergeSchemaProperties(extra map[string]any) map[string]any {
 
 func callTargetRPC[T responseMessage](
 	ctx context.Context,
+	e *Executor,
 	target toolTarget,
 	invoke func(context.Context, *commonpb.Request) (T, error),
 	newResponse func() T,
@@ -58,7 +59,7 @@ func callTargetRPC[T responseMessage](
 	}
 	if isBeacon && resp.GetResponse() != nil && resp.GetResponse().Async {
 		resolved := newResponse()
-		if err := waitForBeaconTaskResponse(callCtx, resp.GetResponse().TaskID, resolved); err != nil {
+		if err := e.waitForBeaconTaskResponse(callCtx, resp.GetResponse().TaskID, resolved); err != nil {
 			return zero, err
 		}
 		resp = resolved
@@ -69,7 +70,7 @@ func callTargetRPC[T responseMessage](
 	return resp, nil
 }
 
-func (e *executor) lookupTargetMetadata(ctx context.Context, sessionID, beaconID string) (*clientpb.Session, *clientpb.Beacon, error) {
+func (e *Executor) lookupTargetMetadata(ctx context.Context, sessionID, beaconID string) (*clientpb.Session, *clientpb.Beacon, error) {
 	target, err := e.resolveTarget(sessionID, beaconID)
 	if err != nil {
 		return nil, nil, err

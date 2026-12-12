@@ -20,6 +20,36 @@ returns structured output.
 Implementation: `client/mcp/shell.go`, registered in `client/mcp/server.go`.
 Docs: `docs/sliver-docs/pages/docs/md/MCP.md`.
 
+## 1. Unified tool surface: MCP parity with the server-side AI agent
+
+Upstream maintains two unrelated tool catalogues: `server/rpc/aitools` (45 tools
+for the built-in AI agent) and `client/mcp` (11 filesystem-only tools). This fork
+replaces both with one registry, `client/agenttools`, and two thin adapters:
+
+```
+                   client/agenttools (45 tools + bash)
+                     │                                 │
+        server/rpc/aitools                    client/mcp
+        (agentic loop adapter)           (MCP stdio/HTTP adapter)
+```
+
+- **Single definition**: name, description, JSON Schema and dispatch live in one
+  place; MCP serializes the same schema into `RawInputSchema`, so the two
+  surfaces cannot drift (a test asserts the MCP tool set equals `Definitions()`).
+- **No server imports**: `client/agenttools` runs inside `sliver-client`. Loot /
+  credential tools use a `Store` interface (server: database, client: multiplayer
+  RPCs); package tools use a `PackageStore` interface (`~/.sliver/ai` vs
+  `~/.sliver-client/ai`); the AI conversation target becomes an optional
+  `TargetSource`.
+- **MCP went from 11 to 46 tools**: shell, process, network, screenshot, loot,
+  credentials, encoding and AI package execution are all reachable from an MCP
+  client now.
+- **`bash`** is the new ergonomic execution tool: platform shell, `cwd`, timeout,
+  output truncation, beacon task support. `exec_command` (path + argv) stays for
+  precise control.
+
+See `client/agenttools/README.md` for the architecture and how to add a tool.
+
 ## 2. External builder reconnect
 
 Upstream's external builder never re-registers after its event stream dies.

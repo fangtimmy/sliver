@@ -1,23 +1,15 @@
-package aitools
+package agenttools
 
 import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"testing"
-
-	"github.com/bishopfox/sliver/server/db"
-	"github.com/bishopfox/sliver/server/db/models"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestCredentialsStoreToolsRoundTrip(t *testing.T) {
-	setupStoreToolsTestEnv(t)
-
-	exec := &executor{}
+	exec := &Executor{store: newFakeStore()}
 	ctx := context.Background()
 
 	addedRaw, err := exec.CallTool(ctx, "credentials_add", `{
@@ -101,9 +93,7 @@ func TestCredentialsStoreToolsRoundTrip(t *testing.T) {
 }
 
 func TestLootStoreToolsRoundTrip(t *testing.T) {
-	setupStoreToolsTestEnv(t)
-
-	exec := &executor{}
+	exec := &Executor{store: newFakeStore()}
 	ctx := context.Background()
 	content := "top secret\nline two"
 
@@ -190,29 +180,4 @@ func TestLootStoreToolsRoundTrip(t *testing.T) {
 	if listed.Count != 0 || len(listed.Loot) != 0 {
 		t.Fatalf("expected empty loot store after delete, got %+v", listed)
 	}
-}
-
-func setupStoreToolsTestEnv(t *testing.T) {
-	t.Helper()
-
-	rootDir := t.TempDir()
-	t.Setenv("SLIVER_ROOT_DIR", rootDir)
-
-	originalDB := db.Client
-	testDB, err := gorm.Open(sqlite.Open(filepath.Join(rootDir, "store-tools-test.db")), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open test db: %v", err)
-	}
-	if err := testDB.AutoMigrate(&models.Credential{}, &models.Loot{}); err != nil {
-		t.Fatalf("migrate test db: %v", err)
-	}
-	db.Client = testDB
-
-	t.Cleanup(func() {
-		sqlDB, err := testDB.DB()
-		if err == nil {
-			_ = sqlDB.Close()
-		}
-		db.Client = originalDB
-	})
 }

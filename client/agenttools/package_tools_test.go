@@ -1,4 +1,4 @@
-package aitools
+package agenttools
 
 import (
 	"context"
@@ -11,14 +11,14 @@ import (
 	"github.com/bishopfox/sliver/protobuf/clientpb"
 	"github.com/bishopfox/sliver/protobuf/commonpb"
 	"github.com/bishopfox/sliver/protobuf/sliverpb"
-	serverassets "github.com/bishopfox/sliver/server/assets"
 )
 
 func TestSearchAliasesIncludesTargetCompatibility(t *testing.T) {
+	pkgs := newTestPackages(t)
 	rootDir := t.TempDir()
 	t.Setenv("SLIVER_ROOT_DIR", rootDir)
 
-	aliasDir := filepath.Join(serverassets.GetAIAliasesDir(), "Rubeus")
+	aliasDir := filepath.Join(pkgs.aliases, "Rubeus")
 	if err := os.MkdirAll(aliasDir, 0o700); err != nil {
 		t.Fatalf("mkdir alias dir: %v", err)
 	}
@@ -49,11 +49,10 @@ func TestSearchAliasesIncludesTargetCompatibility(t *testing.T) {
 			},
 		},
 	}
-	executor := &executor{
+	executor := &Executor{
 		backend: backend,
-		conversation: &clientpb.AIConversation{
-			TargetSessionID: "session-1",
-		},
+		pkgs:    pkgs,
+		targets: staticTargets{session: "session-1"},
 	}
 
 	raw, err := executor.callSearchAliases(context.Background(), searchPackagesArgs{
@@ -89,9 +88,9 @@ func TestSearchAliasesIncludesTargetCompatibility(t *testing.T) {
 	}
 }
 
-func writeAIExtensionFixture(t *testing.T, packageName string, artifactName string, artifactData []byte, manifest []byte) {
+func writeAIExtensionFixture(t *testing.T, pkgs testPackages, packageName string, artifactName string, artifactData []byte, manifest []byte) {
 	t.Helper()
-	extensionDir := filepath.Join(serverassets.GetAIExtensionsDir(), packageName)
+	extensionDir := filepath.Join(pkgs.extensions, packageName)
 	if err := os.MkdirAll(extensionDir, 0o700); err != nil {
 		t.Fatalf("mkdir extension dir: %v", err)
 	}
@@ -104,6 +103,7 @@ func writeAIExtensionFixture(t *testing.T, packageName string, artifactName stri
 }
 
 func TestSearchExtensionsUsesEffectiveBOFRouteForCompatibility(t *testing.T) {
+	pkgs := newTestPackages(t)
 	rootDir := t.TempDir()
 	t.Setenv("SLIVER_ROOT_DIR", rootDir)
 
@@ -127,16 +127,19 @@ func TestSearchExtensionsUsesEffectiveBOFRouteForCompatibility(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal extension manifest: %v", err)
 		}
-		writeAIExtensionFixture(t, name, artifactName, []byte(name+"-bof"), manifest)
+		writeAIExtensionFixture(t, pkgs, name, artifactName, []byte(name+"-bof"), manifest)
 	}
 
 	writeBOF("quokka7821", "missing-loader")
 	writeBOF("narwhal5934", "")
 
-	executor := &executor{backend: &fakePackageBackend{sessions: &clientpb.Sessions{Sessions: []*clientpb.Session{
-		{ID: "capable-session", OS: "windows", Arch: "amd64", Capabilities: sliverpb.CapabilityBOFV1},
-		{ID: "old-session", OS: "windows", Arch: "amd64"},
-	}}}}
+	executor := &Executor{
+		backend: &fakePackageBackend{sessions: &clientpb.Sessions{Sessions: []*clientpb.Session{
+			{ID: "capable-session", OS: "windows", Arch: "amd64", Capabilities: sliverpb.CapabilityBOFV1},
+			{ID: "old-session", OS: "windows", Arch: "amd64"},
+		}}},
+		pkgs: pkgs,
+	}
 
 	tests := []struct {
 		name             string
@@ -202,10 +205,11 @@ func TestSearchExtensionsUsesEffectiveBOFRouteForCompatibility(t *testing.T) {
 }
 
 func TestExecuteAliasRunsExecuteAssembly(t *testing.T) {
+	pkgs := newTestPackages(t)
 	rootDir := t.TempDir()
 	t.Setenv("SLIVER_ROOT_DIR", rootDir)
 
-	aliasDir := filepath.Join(serverassets.GetAIAliasesDir(), "Seatbelt")
+	aliasDir := filepath.Join(pkgs.aliases, "Seatbelt")
 	if err := os.MkdirAll(aliasDir, 0o700); err != nil {
 		t.Fatalf("mkdir alias dir: %v", err)
 	}
@@ -242,11 +246,10 @@ func TestExecuteAliasRunsExecuteAssembly(t *testing.T) {
 			}, nil
 		},
 	}
-	executor := &executor{
+	executor := &Executor{
 		backend: backend,
-		conversation: &clientpb.AIConversation{
-			TargetSessionID: "session-1",
-		},
+		pkgs:    pkgs,
+		targets: staticTargets{session: "session-1"},
 	}
 
 	raw, err := executor.callExecuteAlias(context.Background(), executeAliasArgs{
@@ -284,10 +287,11 @@ func TestExecuteAliasRunsExecuteAssembly(t *testing.T) {
 }
 
 func TestExecuteExtensionRegistersDependencyForBOF(t *testing.T) {
+	pkgs := newTestPackages(t)
 	rootDir := t.TempDir()
 	t.Setenv("SLIVER_ROOT_DIR", rootDir)
 
-	coffLoaderDir := filepath.Join(serverassets.GetAIExtensionsDir(), "coff-loader")
+	coffLoaderDir := filepath.Join(pkgs.extensions, "coff-loader")
 	if err := os.MkdirAll(coffLoaderDir, 0o700); err != nil {
 		t.Fatalf("mkdir coff-loader dir: %v", err)
 	}
@@ -313,7 +317,7 @@ func TestExecuteExtensionRegistersDependencyForBOF(t *testing.T) {
 		t.Fatalf("write dependency manifest: %v", err)
 	}
 
-	nanodumpDir := filepath.Join(serverassets.GetAIExtensionsDir(), "nanodump")
+	nanodumpDir := filepath.Join(pkgs.extensions, "nanodump")
 	if err := os.MkdirAll(nanodumpDir, 0o700); err != nil {
 		t.Fatalf("mkdir nanodump dir: %v", err)
 	}
@@ -366,11 +370,10 @@ func TestExecuteExtensionRegistersDependencyForBOF(t *testing.T) {
 			}, nil
 		},
 	}
-	executor := &executor{
+	executor := &Executor{
 		backend: backend,
-		conversation: &clientpb.AIConversation{
-			TargetSessionID: "session-1",
-		},
+		pkgs:    pkgs,
+		targets: staticTargets{session: "session-1"},
 	}
 
 	raw, err := executor.callExecuteExtension(context.Background(), executeExtensionArgs{
@@ -430,11 +433,12 @@ func TestExecuteExtensionRegistersDependencyForBOF(t *testing.T) {
 }
 
 func TestExecuteExtensionUsesReflektorForCapableTarget(t *testing.T) {
+	pkgs := newTestPackages(t)
 	rootDir := t.TempDir()
 	t.Setenv("SLIVER_ROOT_DIR", rootDir)
 
 	bofData := []byte("whoami-bof")
-	writeAIExtensionFixture(t, "whoami", "whoami.x64.o", bofData, []byte(`{
+	writeAIExtensionFixture(t, pkgs, "whoami", "whoami.x64.o", bofData, []byte(`{
 		"name":"whoami",
 		"package_name":"whoami",
 		"version":"1.0.0",
@@ -463,11 +467,10 @@ func TestExecuteExtensionUsesReflektorForCapableTarget(t *testing.T) {
 			return &sliverpb.CallExtension{Output: []byte("reflektor-output"), Response: &commonpb.Response{}}, nil
 		},
 	}
-	executor := &executor{
+	executor := &Executor{
 		backend: backend,
-		conversation: &clientpb.AIConversation{
-			TargetSessionID: "session-1",
-		},
+		pkgs:    pkgs,
+		targets: staticTargets{session: "session-1"},
 	}
 
 	raw, err := executor.callExecuteExtension(context.Background(), executeExtensionArgs{CommandName: "whoami"})
@@ -513,6 +516,8 @@ type fakePackageBackend struct {
 	sessions *clientpb.Sessions
 	beacons  *clientpb.Beacons
 
+	getBeaconTaskFn func(context.Context, *clientpb.BeaconTask) (*clientpb.BeaconTask, error)
+
 	executeAssemblyFn   func(context.Context, *sliverpb.ExecuteAssemblyReq) (*sliverpb.ExecuteAssembly, error)
 	listExtensionsFn    func(context.Context, *sliverpb.ListExtensionsReq) (*sliverpb.ListExtensions, error)
 	registerExtensionFn func(context.Context, *sliverpb.RegisterExtensionReq) (*sliverpb.RegisterExtension, error)
@@ -522,6 +527,10 @@ type fakePackageBackend struct {
 	listExtensionsReqs    []*sliverpb.ListExtensionsReq
 	registerExtensionReqs []*sliverpb.RegisterExtensionReq
 	callExtensionReqs     []*sliverpb.CallExtensionReq
+}
+
+func (*fakePackageBackend) GetBeaconTaskContent(_ context.Context, task *clientpb.BeaconTask) (*clientpb.BeaconTask, error) {
+	return &clientpb.BeaconTask{ID: task.GetID(), State: "completed", Response: task.GetResponse()}, nil
 }
 
 func (f *fakePackageBackend) GetSessions(context.Context, *commonpb.Empty) (*clientpb.Sessions, error) {

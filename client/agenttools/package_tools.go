@@ -1,4 +1,4 @@
-package aitools
+package agenttools
 
 import (
 	"context"
@@ -12,8 +12,6 @@ import (
 	"github.com/bishopfox/sliver/protobuf/clientpb"
 	"github.com/bishopfox/sliver/protobuf/commonpb"
 	"github.com/bishopfox/sliver/protobuf/sliverpb"
-	serverai "github.com/bishopfox/sliver/server/ai"
-	serverassets "github.com/bishopfox/sliver/server/assets"
 )
 
 const (
@@ -201,8 +199,8 @@ type extensionExecutionResult struct {
 	Warnings               []string             `json:"warnings,omitempty"`
 }
 
-func packageToolDefinitions() []serverai.AgenticToolDefinition {
-	return []serverai.AgenticToolDefinition{
+func (e *Executor) packageDefinitions() []Definition {
+	return []Definition{
 		{
 			Name:        "search_aliases",
 			Description: "Search server-side AI aliases copied into ~/.sliver/ai/aliases. Results include manifest details and, when a target is selected, compatibility for that session or beacon.",
@@ -276,7 +274,7 @@ func packageToolDefinitions() []serverai.AgenticToolDefinition {
 	}
 }
 
-func (e *executor) callPackageTool(ctx context.Context, name string, arguments string) (string, bool, error) {
+func (e *Executor) callPackageTool(ctx context.Context, name string, arguments string) (string, bool, error) {
 	switch strings.TrimSpace(name) {
 	case "search_aliases":
 		var args searchPackagesArgs
@@ -311,7 +309,7 @@ func (e *executor) callPackageTool(ctx context.Context, name string, arguments s
 	}
 }
 
-func (e *executor) callSearchAliases(ctx context.Context, args searchPackagesArgs) (string, error) {
+func (e *Executor) callSearchAliases(ctx context.Context, args searchPackagesArgs) (string, error) {
 	target, err := e.optionalPackageTarget(ctx, args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -320,7 +318,7 @@ func (e *executor) callSearchAliases(ctx context.Context, args searchPackagesArg
 		return "", fmt.Errorf("only_compatible requires session_id, beacon_id, or a conversation target")
 	}
 
-	aliases, warnings := loadAIAliases()
+	aliases, warnings := loadAIAliases(e.pkgs.AliasesDir())
 	query := strings.TrimSpace(args.Query)
 	results := make([]aliasSearchResult, 0, len(aliases))
 	type rankedResult struct {
@@ -402,7 +400,7 @@ func (e *executor) callSearchAliases(ctx context.Context, args searchPackagesArg
 
 	return marshalToolResult(aliasSearchResponse{
 		Query:         query,
-		StoreDir:      serverassets.GetAIAliasesDir(),
+		StoreDir:      e.pkgs.AliasesDir(),
 		Target:        target,
 		TotalMatches:  len(ranked),
 		ReturnedCount: len(results),
@@ -411,7 +409,7 @@ func (e *executor) callSearchAliases(ctx context.Context, args searchPackagesArg
 	})
 }
 
-func (e *executor) callSearchExtensions(ctx context.Context, args searchPackagesArgs) (string, error) {
+func (e *Executor) callSearchExtensions(ctx context.Context, args searchPackagesArgs) (string, error) {
 	target, err := e.optionalPackageTarget(ctx, args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -420,7 +418,7 @@ func (e *executor) callSearchExtensions(ctx context.Context, args searchPackages
 		return "", fmt.Errorf("only_compatible requires session_id, beacon_id, or a conversation target")
 	}
 
-	extensions, warnings := loadAIExtensions()
+	extensions, warnings := loadAIExtensions(e.pkgs.ExtensionsDir())
 	query := strings.TrimSpace(args.Query)
 	type rankedResult struct {
 		score  int
@@ -530,7 +528,7 @@ func (e *executor) callSearchExtensions(ctx context.Context, args searchPackages
 
 	return marshalToolResult(extensionSearchResponse{
 		Query:         query,
-		StoreDir:      serverassets.GetAIExtensionsDir(),
+		StoreDir:      e.pkgs.ExtensionsDir(),
 		Target:        target,
 		TotalMatches:  len(ranked),
 		ReturnedCount: len(results),
@@ -539,7 +537,7 @@ func (e *executor) callSearchExtensions(ctx context.Context, args searchPackages
 	})
 }
 
-func (e *executor) callExecuteAlias(ctx context.Context, args executeAliasArgs) (string, error) {
+func (e *Executor) callExecuteAlias(ctx context.Context, args executeAliasArgs) (string, error) {
 	session, beacon, err := e.lookupTargetMetadata(ctx, args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -547,7 +545,7 @@ func (e *executor) callExecuteAlias(ctx context.Context, args executeAliasArgs) 
 	targetInfo := packageTargetFromMetadata(session, beacon)
 	target := toolTargetFromMetadata(session, beacon)
 
-	aliases, _ := loadAIAliases()
+	aliases, _ := loadAIAliases(e.pkgs.AliasesDir())
 	manifest, err := selectAIAlias(aliases, args.CommandName, args.RootPath, targetInfo.OS, targetInfo.Arch)
 	if err != nil {
 		return "", err
@@ -612,6 +610,7 @@ func (e *executor) callExecuteAlias(ctx context.Context, args executeAliasArgs) 
 		}
 		resp, err := callTargetRPC(
 			ctx,
+			e,
 			target,
 			func(callCtx context.Context, req *commonpb.Request) (*sliverpb.ExecuteAssembly, error) {
 				return e.backend.ExecuteAssembly(callCtx, &sliverpb.ExecuteAssemblyReq{
@@ -648,6 +647,7 @@ func (e *executor) callExecuteAlias(ctx context.Context, args executeAliasArgs) 
 	case manifest.IsReflective:
 		resp, err := callTargetRPC(
 			ctx,
+			e,
 			target,
 			func(callCtx context.Context, req *commonpb.Request) (*sliverpb.SpawnDll, error) {
 				return e.backend.SpawnDll(callCtx, &sliverpb.InvokeSpawnDllReq{
@@ -671,6 +671,7 @@ func (e *executor) callExecuteAlias(ctx context.Context, args executeAliasArgs) 
 	default:
 		resp, err := callTargetRPC(
 			ctx,
+			e,
 			target,
 			func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Sideload, error) {
 				return e.backend.Sideload(callCtx, &sliverpb.SideloadReq{
@@ -696,7 +697,7 @@ func (e *executor) callExecuteAlias(ctx context.Context, args executeAliasArgs) 
 	return marshalToolResult(result)
 }
 
-func (e *executor) callExecuteExtension(ctx context.Context, args executeExtensionArgs) (string, error) {
+func (e *Executor) callExecuteExtension(ctx context.Context, args executeExtensionArgs) (string, error) {
 	session, beacon, err := e.lookupTargetMetadata(ctx, args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -704,7 +705,7 @@ func (e *executor) callExecuteExtension(ctx context.Context, args executeExtensi
 	targetInfo := packageTargetFromMetadata(session, beacon)
 	target := toolTargetFromMetadata(session, beacon)
 
-	extensions, _ := loadAIExtensions()
+	extensions, _ := loadAIExtensions(e.pkgs.ExtensionsDir())
 	command, err := selectAIExtensionCommand(extensions, args.CommandName, args.RootPath, targetInfo.OS, targetInfo.Arch)
 	if err != nil {
 		return "", err
@@ -756,6 +757,7 @@ func (e *executor) callExecuteExtension(ctx context.Context, args executeExtensi
 	if !useReflektor {
 		loaded, err := callTargetRPC(
 			ctx,
+			e,
 			target,
 			func(callCtx context.Context, req *commonpb.Request) (*sliverpb.ListExtensions, error) {
 				return e.backend.ListExtensions(callCtx, &sliverpb.ListExtensionsReq{Request: req})
@@ -821,6 +823,7 @@ func (e *executor) callExecuteExtension(ctx context.Context, args executeExtensi
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.CallExtension, error) {
 			return e.backend.CallExtension(callCtx, &sliverpb.CallExtensionReq{
@@ -842,7 +845,7 @@ func (e *executor) callExecuteExtension(ctx context.Context, args executeExtensi
 	return marshalToolResult(result)
 }
 
-func (e *executor) ensureExtensionRegistered(ctx context.Context, target toolTarget, loaded []string, command *aiExtensionCommand, artifactPath string, artifactData []byte, targetOS string) (string, error) {
+func (e *Executor) ensureExtensionRegistered(ctx context.Context, target toolTarget, loaded []string, command *aiExtensionCommand, artifactPath string, artifactData []byte, targetOS string) (string, error) {
 	registeredName := sha256Hex(artifactData)
 	if containsString(loaded, registeredName) {
 		return registeredName, nil
@@ -850,6 +853,7 @@ func (e *executor) ensureExtensionRegistered(ctx context.Context, target toolTar
 
 	_, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.RegisterExtension, error) {
 			return e.backend.RegisterExtension(callCtx, &sliverpb.RegisterExtensionReq{
@@ -868,12 +872,13 @@ func (e *executor) ensureExtensionRegistered(ctx context.Context, target toolTar
 	return registeredName, nil
 }
 
-func (e *executor) optionalPackageTarget(ctx context.Context, sessionID string, beaconID string) (*packageTargetResult, error) {
+func (e *Executor) optionalPackageTarget(ctx context.Context, sessionID string, beaconID string) (*packageTargetResult, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	beaconID = strings.TrimSpace(beaconID)
-	if sessionID == "" && beaconID == "" && e != nil && e.conversation != nil {
-		sessionID = strings.TrimSpace(e.conversation.GetTargetSessionID())
-		beaconID = strings.TrimSpace(e.conversation.GetTargetBeaconID())
+	if sessionID == "" && beaconID == "" && e != nil && e.targets != nil {
+		sessionID, beaconID = e.targets.Target()
+		sessionID = strings.TrimSpace(sessionID)
+		beaconID = strings.TrimSpace(beaconID)
 	}
 	if sessionID == "" && beaconID == "" {
 		return nil, nil

@@ -1,4 +1,4 @@
-package aitools
+package agenttools
 
 import (
 	"context"
@@ -10,7 +10,6 @@ import (
 
 	"github.com/bishopfox/sliver/protobuf/commonpb"
 	"github.com/bishopfox/sliver/protobuf/sliverpb"
-	serverai "github.com/bishopfox/sliver/server/ai"
 )
 
 type netstatToolArgs struct {
@@ -175,8 +174,8 @@ type execResult struct {
 	StderrBase64 string `json:"stderr_base64,omitempty"`
 }
 
-func systemToolDefinitions() []serverai.AgenticToolDefinition {
-	return []serverai.AgenticToolDefinition{
+func (e *Executor) systemDefinitions() []Definition {
+	return []Definition{
 		{
 			Name:        "exec_command",
 			Description: "Execute a remote command and optionally capture stdout/stderr. If session_id and beacon_id are both omitted, the conversation target is used when available.",
@@ -304,7 +303,7 @@ func systemToolDefinitions() []serverai.AgenticToolDefinition {
 	}
 }
 
-func (e *executor) callIfconfig(ctx context.Context, args targetArgs) (string, error) {
+func (e *Executor) callIfconfig(ctx context.Context, args targetArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -312,6 +311,7 @@ func (e *executor) callIfconfig(ctx context.Context, args targetArgs) (string, e
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Ifconfig, error) {
 			return e.backend.Ifconfig(callCtx, &sliverpb.IfconfigReq{Request: req})
@@ -343,7 +343,7 @@ func (e *executor) callIfconfig(ctx context.Context, args targetArgs) (string, e
 	return marshalToolResult(result)
 }
 
-func (e *executor) callNetstat(ctx context.Context, args netstatToolArgs) (string, error) {
+func (e *Executor) callNetstat(ctx context.Context, args netstatToolArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -351,6 +351,7 @@ func (e *executor) callNetstat(ctx context.Context, args netstatToolArgs) (strin
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Netstat, error) {
 			return e.backend.Netstat(callCtx, &sliverpb.NetstatReq{
@@ -395,7 +396,7 @@ func (e *executor) callNetstat(ctx context.Context, args netstatToolArgs) (strin
 	return marshalToolResult(result)
 }
 
-func (e *executor) callPS(ctx context.Context, args psToolArgs) (string, error) {
+func (e *Executor) callPS(ctx context.Context, args psToolArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -403,6 +404,7 @@ func (e *executor) callPS(ctx context.Context, args psToolArgs) (string, error) 
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Ps, error) {
 			return e.backend.Ps(callCtx, &sliverpb.PsReq{
@@ -445,7 +447,7 @@ func (e *executor) callPS(ctx context.Context, args psToolArgs) (string, error) 
 	})
 }
 
-func (e *executor) callEnv(ctx context.Context, args envToolArgs) (string, error) {
+func (e *Executor) callEnv(ctx context.Context, args envToolArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -453,6 +455,7 @@ func (e *executor) callEnv(ctx context.Context, args envToolArgs) (string, error
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.EnvInfo, error) {
 			return e.backend.GetEnv(callCtx, &sliverpb.EnvReq{
@@ -482,7 +485,7 @@ func (e *executor) callEnv(ctx context.Context, args envToolArgs) (string, error
 	return marshalToolResult(result)
 }
 
-func (e *executor) callGetPID(ctx context.Context, args targetArgs) (string, error) {
+func (e *Executor) callGetPID(ctx context.Context, args targetArgs) (string, error) {
 	session, beacon, err := e.lookupTargetMetadata(ctx, args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -493,7 +496,7 @@ func (e *executor) callGetPID(ctx context.Context, args targetArgs) (string, err
 	return marshalToolResult(pidResult{PID: beacon.PID})
 }
 
-func (e *executor) callGetUID(ctx context.Context, args targetArgs) (string, error) {
+func (e *Executor) callGetUID(ctx context.Context, args targetArgs) (string, error) {
 	session, beacon, err := e.lookupTargetMetadata(ctx, args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -504,7 +507,7 @@ func (e *executor) callGetUID(ctx context.Context, args targetArgs) (string, err
 	return marshalToolResult(uidResult{UID: beacon.UID})
 }
 
-func (e *executor) callInfo(ctx context.Context, args targetArgs) (string, error) {
+func (e *Executor) callInfo(ctx context.Context, args targetArgs) (string, error) {
 	session, beacon, err := e.lookupTargetMetadata(ctx, args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -566,7 +569,7 @@ func (e *executor) callInfo(ctx context.Context, args targetArgs) (string, error
 	})
 }
 
-func (e *executor) callPing(ctx context.Context, args pingToolArgs) (string, error) {
+func (e *Executor) callPing(ctx context.Context, args pingToolArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -579,6 +582,7 @@ func (e *executor) callPing(ctx context.Context, args pingToolArgs) (string, err
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Ping, error) {
 			return e.backend.Ping(callCtx, &sliverpb.Ping{
@@ -594,7 +598,7 @@ func (e *executor) callPing(ctx context.Context, args pingToolArgs) (string, err
 	return marshalToolResult(pingResult{Nonce: resp.Nonce})
 }
 
-func (e *executor) callScreenshot(ctx context.Context, args screenshotToolArgs) (string, error) {
+func (e *Executor) callScreenshot(ctx context.Context, args screenshotToolArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -602,6 +606,7 @@ func (e *executor) callScreenshot(ctx context.Context, args screenshotToolArgs) 
 
 	resp, err := callTargetRPC(
 		ctx,
+		e,
 		target,
 		func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Screenshot, error) {
 			return e.backend.Screenshot(callCtx, &sliverpb.ScreenshotReq{Request: req})
@@ -622,7 +627,7 @@ func (e *executor) callScreenshot(ctx context.Context, args screenshotToolArgs) 
 	return marshalToolResult(result)
 }
 
-func (e *executor) callExec(ctx context.Context, args execToolArgs) (string, error) {
+func (e *Executor) callExec(ctx context.Context, args execToolArgs) (string, error) {
 	target, err := e.resolveTarget(args.SessionID, args.BeaconID)
 	if err != nil {
 		return "", err
@@ -657,6 +662,7 @@ func (e *executor) callExec(ctx context.Context, args execToolArgs) (string, err
 
 		resp, err = callTargetRPC(
 			ctx,
+			e,
 			target,
 			func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Execute, error) {
 				return e.backend.ExecuteWindows(callCtx, &sliverpb.ExecuteWindowsReq{
@@ -677,6 +683,7 @@ func (e *executor) callExec(ctx context.Context, args execToolArgs) (string, err
 	} else {
 		resp, err = callTargetRPC(
 			ctx,
+			e,
 			target,
 			func(callCtx context.Context, req *commonpb.Request) (*sliverpb.Execute, error) {
 				return e.backend.Execute(callCtx, &sliverpb.ExecuteReq{

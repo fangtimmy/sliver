@@ -1,4 +1,4 @@
-package aitools
+package agenttools
 
 import (
 	"context"
@@ -8,7 +8,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	serverai "github.com/bishopfox/sliver/server/ai"
 	utilencoders "github.com/bishopfox/sliver/util/encoders"
 )
 
@@ -51,8 +50,8 @@ type standardBase32Encoder struct{}
 
 type standardBase64Encoder struct{}
 
-func encodingToolDefinitions() []serverai.AgenticToolDefinition {
-	return []serverai.AgenticToolDefinition{
+func (e *Executor) encodingDefinitions() []Definition {
+	return []Definition{
 		{
 			Name:        "base32_encode",
 			Description: "Encode bytes using standard RFC 4648 base32 with padding. Provide either text or data_base64 input.",
@@ -156,7 +155,7 @@ func encodingToolDefinitions() []serverai.AgenticToolDefinition {
 	}
 }
 
-func (e *executor) callEncodingTool(_ context.Context, name string, arguments string) (string, bool, error) {
+func (e *Executor) callEncodingTool(_ context.Context, name string, arguments string) (string, bool, error) {
 	switch strings.TrimSpace(name) {
 	case "base32_encode":
 		var args encodingInputArgs
