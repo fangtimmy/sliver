@@ -26,6 +26,8 @@ concurrency:
 
 jobs:
   build:
+    # Forks have no Pages site; keep the upstream docs deployment out of fork CI.
+    if: github.repository_owner == 'BishopFox'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -91,6 +93,7 @@ jobs:
 
   # Deployment job
   deploy:
+    if: github.repository_owner == 'BishopFox'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
