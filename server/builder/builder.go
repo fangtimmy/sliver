@@ -52,15 +52,16 @@ type Config struct {
 	Formats []clientpb.OutputFormat
 }
 
-const (
+// Tunables, kept as vars so tests can shrink the intervals.
+var (
 	// Liveness probes double as NAT keepalive: they push real frames over the
 	// gRPC connection so idle TCP mappings are not silently dropped, and they
 	// detect half-open connections that gRPC itself will not notice.
-	defaultLivenessInterval = 60 * time.Second
-	defaultLivenessTimeout  = 15 * time.Second
+	livenessInterval = 60 * time.Second
+	livenessTimeout  = 15 * time.Second
 
-	minReconnectBackoff = 1 * time.Second
-	maxReconnectBackoff = 30 * time.Second
+	reconnectMinBackoff = 1 * time.Second
+	reconnectMaxBackoff = 30 * time.Second
 )
 
 // ConnectFunc dials the teamserver and returns a fresh RPC client/connection.
@@ -179,7 +180,7 @@ func (b *Builder) eventLoop(events chan<- *clientpb.Event) {
 	defer close(b.done)
 	defer close(events)
 
-	backoff := minReconnectBackoff
+	backoff := reconnectMinBackoff
 	attempt := 0
 	for {
 		if b.stopped() {
@@ -198,6 +199,10 @@ func (b *Builder) eventLoop(events chan<- *clientpb.Event) {
 			backoff = nextBackoff(backoff)
 			continue
 		}
+		if b.stopped() {
+			b.closeConn()
+			return
+		}
 
 		rpc := b.currentRPC()
 		if rpc == nil {
@@ -213,7 +218,7 @@ func (b *Builder) eventLoop(events chan<- *clientpb.Event) {
 		}
 
 		builderLog.Infof("Builder %s registered, listening for build events", b.externalBuilder.Name)
-		backoff = minReconnectBackoff
+		backoff = reconnectMinBackoff
 
 		if !b.recvEvents(stream, events) {
 			return
@@ -263,8 +268,8 @@ func (b *Builder) sleep(d time.Duration) bool {
 
 func nextBackoff(current time.Duration) time.Duration {
 	next := current * 2
-	if next > maxReconnectBackoff {
-		next = maxReconnectBackoff
+	if next > reconnectMaxBackoff {
+		next = reconnectMaxBackoff
 	}
 	// +/- 20% jitter so a fleet of builders does not reconnect in lockstep.
 	jitter := time.Duration(rand.Int63n(int64(next)/5+1)) - next/10
@@ -279,6 +284,12 @@ func (b *Builder) recvEvents(stream rpcpb.SliverRPC_BuilderRegisterClient, event
 	defer close(probeDone)
 
 	for {
+		select {
+		case <-b.stopCh:
+			return false
+		default:
+		}
+
 		event, err := stream.Recv()
 		if b.stopped() {
 			return false
@@ -310,7 +321,7 @@ func (b *Builder) recvEvents(stream rpcpb.SliverRPC_BuilderRegisterClient, event
 // a dead peer within one probe interval. When the peer is gone the connection
 // is closed so the blocked Recv() returns and the reconnect loop takes over.
 func (b *Builder) livenessProbe(done <-chan struct{}) {
-	ticker := time.NewTicker(defaultLivenessInterval)
+	ticker := time.NewTicker(livenessInterval)
 	defer ticker.Stop()
 
 	for {
@@ -327,7 +338,7 @@ func (b *Builder) livenessProbe(done <-chan struct{}) {
 			continue
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), defaultLivenessTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), livenessTimeout)
 		_, err := rpc.GetVersion(ctx, &commonpb.Empty{})
 		cancel()
 		if err != nil {

@@ -7,13 +7,13 @@ import (
 )
 
 func TestNextBackoffGrowsAndCaps(t *testing.T) {
-	current := minReconnectBackoff
+	current := reconnectMinBackoff
 	for i := 0; i < 10; i++ {
 		next := nextBackoff(current)
-		if next < minReconnectBackoff {
+		if next < reconnectMinBackoff {
 			t.Fatalf("backoff fell below the minimum: %s", next)
 		}
-		if next > maxReconnectBackoff+maxReconnectBackoff/5 {
+		if next > reconnectMaxBackoff+reconnectMaxBackoff/5 {
 			t.Fatalf("backoff exceeded cap bounds: %s", next)
 		}
 		if i < 3 && next <= current {
