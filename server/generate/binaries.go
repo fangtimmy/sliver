@@ -903,7 +903,7 @@ func renderSliverGoCode(name string, build *clientpb.ImplantBuild, config *clien
 	if err := assets.SetupGoPath(srcDir, config.IncludeDNS); err != nil {
 		return "", fmt.Errorf("setup implant source in %s: %w", srcDir, err)
 	}
-	err := util.ChmodR(srcDir, 0600, 0700) // Ensures src code files are writable
+	err = util.ChmodR(srcDir, 0600, 0700) // Ensures src code files are writable
 	if err != nil {
 		buildLog.Errorf("fs perms: %v", err)
 		return "", err

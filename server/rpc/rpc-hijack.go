@@ -340,10 +340,14 @@ func cloneExports(targetPE []byte, referencePE []byte, refPath string) (*pe.File
 	if n < int(refExportDirectory.Size) {
 		return nil, fmt.Errorf("only copied %d bytes", n)
 	}
-	// Write the forward name block
+	// Write the forward name block. The room left is exactly the block's own
+	// length (the section is sized Size+len(block)), so the block is what the
+	// copy has to measure against — comparing with the export directory's size
+	// refused every reference whose export table is bigger than its names, which
+	// is to say nearly every small DLL.
 	n = copy(sectionData[refExportDirectory.Size:], forwardNameBlock)
-	if n < int(refExportDirectory.Size) {
-		return nil, fmt.Errorf("only copied %d bytes", n)
+	if n < len(forwardNameBlock) {
+		return nil, fmt.Errorf("only copied %d of %d bytes of forward names", n, len(forwardNameBlock))
 	}
 	// Update the section data
 	sectionDataReader := bytes.NewReader(sectionData)
