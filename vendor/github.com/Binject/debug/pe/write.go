@@ -15,8 +15,20 @@ func (peFile *File) Bytes() ([]byte, error) {
 	binary.Write(peBuf, binary.LittleEndian, peFile.DosHeader)
 	bytesWritten += uint64(binary.Size(peFile.DosHeader))
 	if peFile.DosExists {
-		binary.Write(peBuf, binary.LittleEndian, peFile.DosStub)
-		bytesWritten += uint64(binary.Size(peFile.DosStub))
+		// DosStub is a fixed 64 byte array, but the space between the DOS header
+		// and the PE signature is only e_lfanew-64 bytes long. Go's c-shared
+		// linker emits a 56 byte stub, so writing the array whole pushes the
+		// signature 8 bytes past e_lfanew and the padding below underflows
+		// uint32 to ~4 GiB. Clamp the stub to the room the header declares.
+		stub := peFile.DosStub[:]
+		if room := int(peFile.DosHeader.AddressOfNewExeHeader) - binary.Size(peFile.DosHeader); room < len(stub) {
+			if room < 0 {
+				room = 0
+			}
+			stub = stub[:room]
+		}
+		binary.Write(peBuf, binary.LittleEndian, stub)
+		bytesWritten += uint64(len(stub))
 	}
 
 	// write Rich header
@@ -26,7 +38,7 @@ func (peFile *File) Bytes() ([]byte, error) {
 	}
 
 	// apply padding before PE header if necessary
-	if uint32(bytesWritten) != peFile.DosHeader.AddressOfNewExeHeader {
+	if uint32(bytesWritten) < peFile.DosHeader.AddressOfNewExeHeader {
 		padding := make([]byte, peFile.DosHeader.AddressOfNewExeHeader-uint32(bytesWritten))
 		binary.Write(peBuf, binary.LittleEndian, padding)
 		bytesWritten += uint64(len(padding))
@@ -127,7 +139,12 @@ func (peFile *File) Bytes() ([]byte, error) {
 		bytesWritten += uint64(len(sectionData))
 	}
 
-	// write symbols
+	// write symbols. The COFF header addresses the symbol table (and, right
+	// behind it, the string table) by offset, so remember where they now land:
+	// keeping the offset the file was read with makes the rewritten file point
+	// into section data, and every section name lookup then fails with
+	// "offset N is beyond the end of string table".
+	symTableOffset := uint32(bytesWritten)
 	binary.Write(peBuf, binary.LittleEndian, peFile.COFFSymbols)
 	bytesWritten += uint64(binary.Size(peFile.COFFSymbols))
 
@@ -150,6 +167,14 @@ func (peFile *File) Bytes() ([]byte, error) {
 	bytesWritten += uint64(len(peFile.CertificateTable))
 
 	peData := peBuf.Bytes()
+
+	// point the COFF header at the symbol table this rewrite produced
+	if peFile.FileHeader.PointerToSymbolTable != 0 {
+		hdr := int(peFile.DosHeader.AddressOfNewExeHeader) + 4 // skip the PE signature
+		if hdr+16 <= len(peData) {
+			binary.LittleEndian.PutUint32(peData[hdr+8:], symTableOffset)
+		}
+	}
 
 	// write the offset and size of the new Certificate Table if it changed
 	if newCertTableOffset != oldCertTableOffset || newCertTableSize != oldCertTableSize {
